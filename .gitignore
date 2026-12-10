@@ -1,0 +1,33 @@
+# Local AI frameworks & agent metadata (do not publish)
+.trellis/
+.claude/
+.agent/
+.agents/
+.codex/
+.codebuddy/
+.codegraph/
+.workbuddy/
+.superpowers/
+.remember/
+AGENTS.md
+
+# Dependencies & build output
+node_modules/
+dist/
+
+# Local notes, archives & temp files
+README.txt
+tmp/
+*.log
+*.zip
+*.tmp
+
+# Environment & secrets
+.env
+.env.*
+
+# OS & editor caches
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

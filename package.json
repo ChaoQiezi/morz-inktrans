@@ -1,0 +1,27 @@
+{
+  "name": "morz-translate",
+  "version": "2.1.0",
+  "private": true,
+  "description": "InkTrans (墨译) — Morz Native SDK v1 translation plugin. Built with esbuild into dist/ (manifest.json + main.js + styles.css + icon.svg + icon.png) with zero runtime dependencies; jsdom is used only for offline host contract tests.",
+  "author": "ChaoQiezi",
+  "license": "MIT",
+  "homepage": "https://github.com/ChaoQiezi/morz-inktrans",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ChaoQiezi/morz-inktrans"
+  },
+  "bugs": {
+    "url": "https://github.com/ChaoQiezi/morz-inktrans/issues"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node scripts/build.mjs --check-only",
+    "test": "node --test test/main.test.js",
+    "test:host": "node test/host-sim.js",
+    "test:all": "npm run build && npm test && npm run test:host"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1"
+  }
+}

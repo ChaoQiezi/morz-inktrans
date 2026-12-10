@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none">
+  <defs>
+    <linearGradient id="paperTile" x1="8" y1="6" x2="82" y2="84" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FCF9F2"/>
+      <stop offset="100%" stop-color="#EBE0CC"/>
+    </linearGradient>
+    <linearGradient id="sealTile" x1="48" y1="46" x2="122" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E47850"/>
+      <stop offset="100%" stop-color="#BA4724"/>
+    </linearGradient>
+    <filter id="tileShadow" x="-18%" y="-18%" width="142%" height="142%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#14181E" flood-opacity="0.32"/>
+    </filter>
+  </defs>
+
+  <!-- Upper-left Xuan-paper card with well-spaced "文" -->
+  <g filter="url(#tileShadow)">
+    <rect x="6" y="6" width="76" height="76" rx="19" fill="url(#paperTile)"/>
+    <rect x="7" y="7" width="74" height="74" rx="18" stroke="#1E252D" stroke-opacity="0.16" stroke-width="2"/>
+    <!-- Detached calligraphic dot -->
+    <path d="M35.5 16.5 L39.5 20.5" stroke="#1E252D" stroke-width="6" stroke-linecap="round"/>
+    <!-- Horizontal bar -->
+    <path d="M19.5 29.5 H55" stroke="#1E252D" stroke-width="5.8" stroke-linecap="round"/>
+    <!-- Left-sweeping stroke (撇) -->
+    <path d="M44.5 30.5 C41.5 43.5 32.5 53 19.5 58.5" stroke="#1E252D" stroke-width="5.8" stroke-linecap="round"/>
+    <!-- Right-sweeping stroke (捺), cleanly clear of foreground seal card at (46,46) -->
+    <path d="M27.5 34.5 C31.5 42.5 36.5 48.5 41.5 52" stroke="#1E252D" stroke-width="5.8" stroke-linecap="round"/>
+  </g>
+
+  <!-- Lower-right Cinnabar seal card with crisp bold "A" -->
+  <g filter="url(#tileShadow)">
+    <rect x="46" y="46" width="76" height="76" rx="19" fill="url(#sealTile)"/>
+    <rect x="47" y="47" width="74" height="74" rx="18" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="2"/>
+    <path d="M66.5 103.5 L84 63 L101.5 103.5" stroke="#FCF9F2" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M72 93 H96" stroke="#FCF9F2" stroke-width="6.2" stroke-linecap="round"/>
+  </g>
+</svg>
