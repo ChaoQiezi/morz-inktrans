@@ -20,35 +20,6 @@ import {
 } from "./dom.js";
 
 const VIEW_ID = "standalone";
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-function makeCoffeeIcon(size = 14) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("xmlns", SVG_NS);
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  svg.setAttribute("class", "mzt-icon mzt-icon-coffee");
-  const paths = [
-    "M10 2v2",
-    "M14 2v2",
-    "M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1",
-    "M6 2v2",
-  ];
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
 
 function makeI18nHelper(i18n, ctx) {
   const isZh = () => {
@@ -245,6 +216,7 @@ export function createStandaloneController({ ctx, rt, services, i18n, actions = 
   };
 
   // ── 构建宿主原生 ViewSpec.toolbar（.toolbar-button / .toolbar-sep）──
+  // Morz 原生 .toolbar-button 固定 32×30px，仅容纳单个 15px 纯图标按钮，绝不塞入文字节点
   const mountToolbar = (host, view) => {
     if (!host) return () => {};
     const nodes = [];
@@ -252,15 +224,17 @@ export function createStandaloneController({ ctx, rt, services, i18n, actions = 
       const iconEl =
         iconNameOrNode && typeof iconNameOrNode === "object"
           ? iconNameOrNode
-          : svgIcon(iconNameOrNode, 14);
+          : svgIcon(iconNameOrNode, 15);
+      const tipText = title || label;
+      const ariaLabel = label || title;
       const btn = el(
         "button",
         {
           type: "button",
           class: "toolbar-button",
           dataset: action ? { action } : undefined,
-          title: title || label,
-          aria: { label: title || label },
+          title: tipText,
+          aria: { label: ariaLabel },
           on: {
             click: () => {
               const inst = getInstanceForToolbar(view);
@@ -269,8 +243,7 @@ export function createStandaloneController({ ctx, rt, services, i18n, actions = 
             },
           },
         },
-        iconEl,
-        el("span", { text: label })
+        iconEl
       );
       host.appendChild(btn);
       nodes.push(btn);
@@ -286,42 +259,46 @@ export function createStandaloneController({ ctx, rt, services, i18n, actions = 
     addBtn(
       "fileText",
       L("standalone.pullSelection", "提取选区", "Pull selection"),
-      L("standalone.pullSelectionTip", "提取编辑器当前选中文本并并发翻译", "Pull editor selection and translate"),
-      (inst) => inst.pullSelectionAndTranslate()
+      L("standalone.pullSelectionTip", "提取选区：拉取编辑器当前选中文本并并发翻译", "Pull selection: translate current editor selection"),
+      (inst) => inst.pullSelectionAndTranslate(),
+      { action: "pull-selection" }
     );
     addBtn(
       "refresh",
       L("standalone.retranslateAll", "全部重译", "Retranslate all"),
-      L("standalone.retranslateAllTip", "强制重新翻译所有对比引擎（Ctrl/⌘ + Enter）", "Retranslate all columns (skip cache)"),
+      L("standalone.retranslateAllTip", "全部重译：强制重新翻译所有对比引擎（Ctrl/⌘ + Enter）", "Retranslate all columns (skip cache, Ctrl/⌘ + Enter)"),
       (inst) => {
         void inst.translateAll({ noCache: true });
-      }
+      },
+      { action: "retranslate-all" }
     );
     addBtn(
       "plus",
-      L("standalone.addEngine", "添加对比引擎", "Add engine"),
-      L("standalone.addEngineTip", "新增一个对比引擎列并保存配置", "Add a comparison engine column"),
-      (inst) => inst.addNextColumn()
+      L("btn.addColumn", "添加对比列", "Add engine column"),
+      L("standalone.addEngineTip", "添加对比列：新增一个对比引擎列并保存配置", "Add column: add a comparison engine column"),
+      (inst) => inst.addNextColumn(),
+      { action: "add-column" }
     );
     addBtn(
       "swap",
-      L("standalone.swapLang", "互换语言", "Swap"),
-      L("standalone.swapLangTip", "互换源语言与目标语言", "Swap source and target languages"),
+      L("standalone.swapLang", "互换语言", "Swap languages"),
+      L("standalone.swapLangTip", "互换语言：交换源语言与目标语言", "Swap source and target languages"),
       (inst) => {
         void inst.swapLanguages();
-      }
+      },
+      { action: "swap-lang" }
     );
-    addSep();
     addBtn(
       "trash",
       L("btn.clear", "清空", "Clear"),
-      L("standalone.clearTip", "清空原文与所有列译文", "Clear source and all column outputs"),
-      (inst) => inst.clearAll()
+      L("standalone.clearTip", "清空：清空原文与所有列译文", "Clear source and all column outputs"),
+      (inst) => inst.clearAll(),
+      { action: "clear" }
     );
     addSep();
     addBtn(
       "settings",
-      L("standalone.settings", "设置", "Settings"),
+      L("btn.openSettings", "插件设置", "Settings"),
       L("btn.openSettingsTip", "打开墨译设置", "Open InkTrans settings"),
       () => {
         const fn = actions.onOpenSettings || actions.openSettings;
@@ -332,9 +309,9 @@ export function createStandaloneController({ ctx, rt, services, i18n, actions = 
       { requireInst: false, action: "settings" }
     );
     addBtn(
-      makeCoffeeIcon(14),
-      L("standalone.support", "赞助", "Support"),
-      L("btn.supportTip", "支持与赞助 ☕", "Support & Sponsor ☕"),
+      "coffee",
+      L("btn.support", "支持与赞助", "Support & Sponsor"),
+      L("btn.support", "支持与赞助", "Support & Sponsor"),
       () => {
         const fn = actions.openSupport || actions.onOpenSupport;
         if (typeof fn === "function") {

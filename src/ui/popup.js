@@ -256,6 +256,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
   // 活动监听与计时器引用（dispose 严格清理）
   let activeDragCleanup = null;
   let activeResizeCleanup = null;
+  let lastInsideInteractionTs = 0;
   let copyFeedbackTimer = null;
   let layoutRafId = null;
   let overflowRafId = null;
@@ -806,6 +807,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
   }
 
   const onBodyScroll = () => {
+    lastInsideInteractionTs = Date.now();
     updateOverflowState();
   };
   bodyEl.addEventListener("scroll", onBodyScroll, { passive: true });
@@ -1747,6 +1749,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       return;
     }
     e.preventDefault();
+    lastInsideInteractionTs = Date.now();
     closeMoreMenu();
     stopActiveDrag();
 
@@ -1796,6 +1799,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     if (e.button !== 0 || disposed) return;
     e.preventDefault();
     e.stopPropagation();
+    lastInsideInteractionTs = Date.now();
     closeMoreMenu();
     stopActiveResize();
 
@@ -1850,37 +1854,80 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
 
   // ───────────────────────────── 全局文档级事件监听 ─────────────────────────
 
-  function onDocMouseDown(e) {
+  function isProtectedOverlayTarget(target) {
+    if (!target || typeof target.closest !== "function") return false;
+    return Boolean(
+      target.closest(
+        ".mzt-popup, .mzt-dialog-card, .mzt-dialog-layer, .modal, .modal-backdrop, .palette-backdrop"
+      )
+    );
+  }
+
+  function hasHigherOverlayOpen() {
+    if (typeof document === "undefined") return false;
+    try {
+      const nodes = document.querySelectorAll(
+        ".mzt-dialog-card, .modal, .modal-backdrop, .palette-backdrop"
+      );
+      for (const node of nodes) {
+        if (!node || node.hidden || node.classList?.contains("is-hidden")) continue;
+        const st = globalThis.getComputedStyle?.(node);
+        if (st && (st.display === "none" || st.visibility === "hidden")) continue;
+        return true;
+      }
+    } catch {
+      // 忽略检测异常
+    }
+    return false;
+  }
+
+  function onDocOutsideDown(e) {
     if (!visible || disposed || activeDragCleanup || activeResizeCleanup) return;
     const target = e.target;
 
-    // 先处理「更多」浮出菜单的点外自动关闭
-    if (moreMenuOpen && target && !moreMenuEl.contains(target) && !moreBtn.contains(target)) {
+    // 弹窗内部点击/交互：记录交互时间戳，仅在点在「更多」菜单及按钮外时收起菜单，绝不关闭弹窗
+    if (target && popupEl.contains(target)) {
+      lastInsideInteractionTs = Date.now();
+      if (moreMenuOpen && !moreMenuEl.contains(target) && !moreBtn.contains(target)) {
+        closeMoreMenu();
+      }
+      return;
+    }
+
+    // 点在弹窗外部：先收起「更多」菜单
+    if (moreMenuOpen) {
       closeMoreMenu();
     }
 
     if (pinned) return;
-    if (target && popupEl.contains(target)) return;
-    // 若用户点击在插件附属浮卡（如密钥管理 / 赞助浮卡）或命令面板中，不误关
-    if (
-      target &&
-      typeof target.closest === "function" &&
-      target.closest(".mzt-dialog-layer, .palette-backdrop")
-    ) {
+
+    // 若用户点击在插件子浮卡（赞助 / 密钥管理 / 整篇翻译）或宿主模态框/命令面板中，不误关
+    if (isProtectedOverlayTarget(target)) {
       return;
     }
+
     hide(false);
   }
 
   function onDocKeyDown(e) {
     if (!visible || disposed) return;
     if (e.key === "Escape" && !e.isComposing) {
+      if (e.defaultPrevented || hasHigherOverlayOpen()) return;
+      // 逐层收起：先关 ⋯ 更多菜单 -> 再关引擎/语言抽屉 -> 最后关闭弹窗
       if (moreMenuOpen) {
+        e.preventDefault();
         e.stopPropagation();
         closeMoreMenu();
         return;
       }
+      if (drawerExpanded) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleDrawer(false);
+        return;
+      }
       if (!pinned || popupEl.contains(document.activeElement)) {
+        e.preventDefault();
         e.stopPropagation();
         hide(true);
       }
@@ -1901,7 +1948,8 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     }
   }
 
-  document.addEventListener("mousedown", onDocMouseDown, true);
+  document.addEventListener("pointerdown", onDocOutsideDown, true);
+  document.addEventListener("mousedown", onDocOutsideDown, true);
   document.addEventListener("keydown", onDocKeyDown);
   globalThis.window?.addEventListener?.("resize", onWindowResize);
 
@@ -2062,6 +2110,20 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     return pinned && !disposed;
   }
 
+  function isInteracting() {
+    if (disposed || !visible) return false;
+    if (activeDragCleanup || activeResizeCleanup) return true;
+    if (moreMenuOpen || drawerExpanded) return true;
+    if (Date.now() - lastInsideInteractionTs < 400) return true;
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (activeEl && popupEl.contains(activeEl)) return true;
+    return false;
+  }
+
+  function hideIfUnpinned() {
+    return hide(false);
+  }
+
   function setReadingMode(isReading) {
     const next = Boolean(isReading);
     if (readingMode === next) return;
@@ -2083,6 +2145,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     drawerExpanded = false;
     rawExpanded = false;
     moreMenuOpen = false;
+    lastInsideInteractionTs = 0;
 
     stopActiveDrag();
     stopActiveResize();
@@ -2111,7 +2174,8 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     bodyEl.removeEventListener("scroll", onBodyScroll);
     headEl.removeEventListener("mousedown", onHeadMouseDown);
     resizeHandleEl.removeEventListener("mousedown", onResizeMouseDown);
-    document.removeEventListener("mousedown", onDocMouseDown, true);
+    document.removeEventListener("pointerdown", onDocOutsideDown, true);
+    document.removeEventListener("mousedown", onDocOutsideDown, true);
     document.removeEventListener("keydown", onDocKeyDown);
     globalThis.window?.removeEventListener?.("resize", onWindowResize);
 
@@ -2139,8 +2203,10 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     show,
     update,
     hide,
+    hideIfUnpinned,
     isVisible,
     isPinned,
+    isInteracting,
     setReadingMode,
     getElement,
     dispose,

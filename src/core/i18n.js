@@ -485,8 +485,16 @@ const DICT = {
   // ── 赞助与支持浮卡 ──
   "support.title": ["支持墨译 (InkTrans)", "Support InkTrans"],
   "support.intro": [
-    "墨译（InkTrans）完全免费开源、纯本地运行、无广告。如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡 ☕",
-    "InkTrans is completely free, open-source, local-only, and ad-free. If it saves you time while reading and taking notes, feel free to buy the author a coffee ☕",
+    "墨译 (InkTrans) 免费开源、纯本地运行、无广告。如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡。",
+    "InkTrans is free, open-source, local-only, and ad-free. If it saves you time while reading and writing, consider buying me a coffee.",
+  ],
+  "support.introLine1": [
+    "墨译 (InkTrans) 免费开源、纯本地运行、无广告。",
+    "InkTrans is free, open-source, local-only, and ad-free.",
+  ],
+  "support.introLine2": [
+    "如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡。",
+    "If it saves you time while reading and writing, consider buying me a coffee.",
   ],
   "support.thankedBadge": [
     "感谢你的支持 ❤️ 你的鼓励是墨译持续打磨的动力",
@@ -495,6 +503,9 @@ const DICT = {
   "support.sponsorGroup": ["请作者喝杯咖啡", "Buy me a coffee"],
   "support.wechat": ["微信赞赏", "WeChat Pay"],
   "support.alipay": ["支付宝", "Alipay"],
+  "support.tabWechat": ["微信赞赏", "WeChat"],
+  "support.tabAlipay": ["支付宝", "Alipay"],
+  "support.tabKofi": ["Ko-fi", "Ko-fi"],
   "support.wechatHint": ["打开微信扫一扫赞赏", "Scan with WeChat to tip"],
   "support.alipayHint": ["打开支付宝扫一扫支持", "Scan with Alipay to tip"],
   "support.qrAltWechat": ["微信赞赏码", "WeChat reward QR code"],
@@ -505,6 +516,7 @@ const DICT = {
     "Supports PayPal & international cards · 0% platform fee",
   ],
   "support.kofiAction": ["前往 Ko-fi", "Open Ko-fi"],
+  "support.kofiCta": ["前往 Ko-fi 支持 ↗", "Support on Ko-fi ↗"],
   "support.altOverseas": [
     "身在海外？通过 Ko-fi（PayPal / 银行卡）支持",
     "Outside China? Support via Ko-fi (PayPal / Card)",
@@ -512,12 +524,20 @@ const DICT = {
   "support.altChina": ["使用微信或支付宝赞赏", "Using WeChat Pay or Alipay?"],
   "support.alreadyBtn": ["我已支持", "I've supported"],
   "support.alreadyDone": ["感谢你的支持 ❤️", "Thanks for your support ❤️"],
+  "support.supportedDone": ["感谢支持", "Thank you"],
   "support.thanksNotice": [
     "感谢你的支持 ❤️ 祝阅读与笔记愉快",
     "Thank you for supporting InkTrans ❤️ Happy reading & note-taking",
   ],
+  "support.thanksToast": [
+    "感谢你的支持，祝阅读与笔记愉快",
+    "Thank you for supporting InkTrans!",
+  ],
   "support.github": ["GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)"],
+  "support.githubTitle": ["GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)"],
+  "support.githubShort": ["GitHub", "GitHub"],
   "support.email": ["邮件反馈", "Email feedback"],
+  "support.emailShort": ["邮件反馈", "Email"],
   "support.localNote": [
     "纯本地运行 · 零广告 · 永久免费开源",
     "Local-only · Ad-free · Free & open-source",

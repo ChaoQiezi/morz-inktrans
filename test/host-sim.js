@@ -358,6 +358,7 @@ async function handleMockHttp(url, init = {}) {
     pathname: parsed.pathname,
     method,
     responseType: init.responseType || "text",
+    headers: init.headers || {},
     body: init.body,
   };
   mockNet.requests.push(record);
@@ -1337,7 +1338,7 @@ async function runAllTests() {
     JSON.stringify(distEntries) === JSON.stringify(["icon.png", "icon.svg", "main.js", "manifest.json", "styles.css"]),
     distEntries.join(", ")
   );
-  check("manifest 品牌更名为 InkTrans / 墨译且声明 icon.svg 与 2.1.0", distManifest.id === "morz-translate" && distManifest.name === "InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.1.0", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
+  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.1.1", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.1.1", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
   check("manifest.sdk === 1", distManifest.sdk === 1, distManifest.sdk);
   check("manifest.styles === 'styles.css'", distManifest.styles === "styles.css", distManifest.styles);
   check("manifest.main === 'main.js'", distManifest.main === "main.js", distManifest.main);
@@ -1358,7 +1359,7 @@ async function runAllTests() {
     "dist/main.js 不含 Node 内置模块 require",
     !/\brequire\s*\(\s*["'](?:node:[^"']+|fs|path|crypto|http|https|os|net|tls|dns|child_process)["']\s*\)/.test(distMainCode)
   );
-  check("dist/styles.css 声明弹窗 z-index: 65 与浮卡 z-index: 80", /z-index:\s*65\b/.test(distStylesCss) && /z-index:\s*80\b/.test(distStylesCss));
+  check("dist/styles.css 声明弹窗 z-index: 65 与高层浮卡 z-index: 1050（高于 Morz 设置弹窗 900）", /z-index:\s*65\b/.test(distStylesCss) && /z-index:\s*1050\b/.test(distStylesCss));
 
   // 通过 Function("module", "exports", code) 加载 dist/main.js
   const plugin = loadPluginBundle();
@@ -1890,8 +1891,16 @@ async function runAllTests() {
   await waitFor(() => !popupEl.classList.contains("is-hidden") && (popupEl.querySelector(".mzt-result")?.textContent || "").includes("Mouse drag deferred translation."), { timeoutMs: 800 });
   check("鼠标松手后正常防抖触发弹窗与翻译", !popupEl.classList.contains("is-hidden") && (popupEl.querySelector(".mzt-result")?.textContent || "").includes("Mouse drag deferred translation."));
 
+  // 滚动看上下文绝不自动关闭弹窗；点击空白外部或切回编辑打字时才自动关闭未 Pin 弹窗
+  for (const fn of H.scrollListeners || []) fn();
+  check("滚动浏览上下文时，未 Pin 弹窗稳住不消失", !popupEl.classList.contains("is-hidden"));
+
+  const bingCall = mockNet.requests.find((r) => r.url.includes("edge.microsoft.com/translate/translatetext"));
+  check("必应翻译显式携带现代 Edge User-Agent，避免 Morz 桌面端空 UA 触发 HTTP 400", Boolean(bingCall && /Edg\/\d+/.test(bingCall.headers?.["User-Agent"] || bingCall.headers?.["user-agent"] || "")), JSON.stringify(bingCall?.headers));
+
+  cmContentEl.dispatchEvent(new window.PointerEvent("pointerdown", { button: 0, clientX: 60, clientY: 60, bubbles: true }));
   H.triggerCmSelection(0, 0);
-  check("选区清空时立即同步隐藏未 Pin 弹窗", popupEl.classList.contains("is-hidden"));
+  check("点击弹窗外部空白清空选区时立即隐藏未 Pin 弹窗", popupEl.classList.contains("is-hidden"));
 
   // 6.2 按住 Ctrl 选区并在防抖到期前松开 Ctrl，依然成功触发拼接模式！
   H.setDoc("First concat clause. Second concat clause.");
@@ -2105,7 +2114,7 @@ async function runAllTests() {
   // 6.9 密钥 JSON 批量管理浮卡
   await H.runCommand("manage-keys");
   const keyCard = window.document.querySelector(".mzt-dialog-layer .mzt-dialog-card");
-  check("密钥批量管理浮卡挂载于 document.body (z-index: 80)", Boolean(keyCard) && window.getComputedStyle(keyCard.parentElement).zIndex === "80");
+  check("密钥批量管理浮卡挂载于 document.body (z-index: 1050，浮于设置弹窗上方)", Boolean(keyCard) && window.getComputedStyle(keyCard.parentElement).zIndex === "1050");
   const keyTextarea = keyCard.querySelector("textarea.mzt-code-textarea");
   keyTextarea.value = JSON.stringify({ chatgpt: "sk-bulk-json-key-001", deeplfree: "dl-bulk-002:fx" });
   const validateBtn = [...keyCard.querySelectorAll("button")].find((b) => b.textContent.includes("校验"));
@@ -2196,7 +2205,15 @@ async function runAllTests() {
       await flushMicrotasks();
       check("v2.1 一键设置：命令面板 open-settings 同样直达原生设置窗口", sdkOpenSettingsCalledWith === "morz-translate", String(sdkOpenSettingsCalledWith));
 
-      // 赞助浮卡：纯本地二维码、微信/支付宝切换、Ko-fi 折叠、信任制致谢持久化
+      // 多引擎顶栏 .toolbar-button 均为纯图标按钮（零文本节点，不发生 32px 竖排乱码）
+      const tbBtns = stToolbarHost ? [...stToolbarHost.querySelectorAll(".toolbar-button")] : [];
+      check(
+        "v2.1.1 多引擎顶部工具栏 .toolbar-button 全为纯 SVG 图标按钮（无中文文本挤成竖排）",
+        tbBtns.length >= 6 && tbBtns.every((b) => b.querySelector("svg") && (b.textContent || "").trim() === "" && Boolean(b.getAttribute("title"))),
+        `btns=${tbBtns.length}`
+      );
+
+      // 赞助浮卡：纯本地二维码、三等分切换（微信/支付宝/Ko-fi）、无旧版 <details> 与冗余关闭按钮、信任制致谢持久化
       await H.runCommand("open-support");
       await flushMicrotasks();
       const supportCard = window.document.body.querySelector(".mzt-support-card");
@@ -2205,21 +2222,26 @@ async function runAllTests() {
       const initialQrSrc = qrImg?.getAttribute("src") || "";
       segBtns[1]?.click();
       const switchedQrSrc = qrImg?.getAttribute("src") || "";
-      const kofiDetails = supportCard?.querySelector(".mzt-support-alt-details");
+      segBtns[2]?.click();
+      const kofiPanel = supportCard?.querySelector(".mzt-support-kofi-panel");
+      const hasOldDetails = Boolean(supportCard?.querySelector("details"));
       const thanksBtn = supportCard?.querySelector(".mzt-support-thanks-btn");
       thanksBtn?.click();
       await flushMicrotasks();
       check(
-        "v2.1 赞助浮卡：纯本地 data:image/png 二维码、微信/支付宝可切换、Ko-fi 折叠区与信任制致谢落盘",
+        "v2.1.1 赞助浮卡：三等分切换（微信/支付宝/Ko-fi）、纯本地二维码、移除旧折叠框与信任制致谢落盘",
         Boolean(
           supportCard &&
+            segBtns.length === 3 &&
             initialQrSrc.startsWith("data:image/png;base64,") &&
             switchedQrSrc.startsWith("data:image/png;base64,") &&
             initialQrSrc !== switchedQrSrc &&
-            kofiDetails &&
+            kofiPanel &&
+            kofiPanel.hidden === false &&
+            !hasOldDetails &&
             H.storageMap.get("supporter") === true
         ),
-        JSON.stringify({ hasCard: Boolean(supportCard), segs: segBtns.length, supporter: H.storageMap.get("supporter") })
+        JSON.stringify({ hasCard: Boolean(supportCard), segs: segBtns.length, hasKofi: Boolean(kofiPanel && !kofiPanel.hidden), hasOldDetails, supporter: H.storageMap.get("supporter") })
       );
       supportCard?.querySelector(".mzt-dialog-close")?.click();
     } finally {

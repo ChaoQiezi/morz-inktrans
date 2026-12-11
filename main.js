@@ -1,4 +1,4 @@
-/* InkTrans (墨译) v2.1.0 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
+/* InkTrans (墨译) v2.1.1 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -4058,8 +4058,16 @@ var DICT = {
   // ── 赞助与支持浮卡 ──
   "support.title": ["支持墨译 (InkTrans)", "Support InkTrans"],
   "support.intro": [
-    "墨译（InkTrans）完全免费开源、纯本地运行、无广告。如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡 ☕",
-    "InkTrans is completely free, open-source, local-only, and ad-free. If it saves you time while reading and taking notes, feel free to buy the author a coffee ☕"
+    "墨译 (InkTrans) 免费开源、纯本地运行、无广告。如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡。",
+    "InkTrans is free, open-source, local-only, and ad-free. If it saves you time while reading and writing, consider buying me a coffee."
+  ],
+  "support.introLine1": [
+    "墨译 (InkTrans) 免费开源、纯本地运行、无广告。",
+    "InkTrans is free, open-source, local-only, and ad-free."
+  ],
+  "support.introLine2": [
+    "如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡。",
+    "If it saves you time while reading and writing, consider buying me a coffee."
   ],
   "support.thankedBadge": [
     "感谢你的支持 ❤️ 你的鼓励是墨译持续打磨的动力",
@@ -4068,6 +4076,9 @@ var DICT = {
   "support.sponsorGroup": ["请作者喝杯咖啡", "Buy me a coffee"],
   "support.wechat": ["微信赞赏", "WeChat Pay"],
   "support.alipay": ["支付宝", "Alipay"],
+  "support.tabWechat": ["微信赞赏", "WeChat"],
+  "support.tabAlipay": ["支付宝", "Alipay"],
+  "support.tabKofi": ["Ko-fi", "Ko-fi"],
   "support.wechatHint": ["打开微信扫一扫赞赏", "Scan with WeChat to tip"],
   "support.alipayHint": ["打开支付宝扫一扫支持", "Scan with Alipay to tip"],
   "support.qrAltWechat": ["微信赞赏码", "WeChat reward QR code"],
@@ -4078,6 +4089,7 @@ var DICT = {
     "Supports PayPal & international cards · 0% platform fee"
   ],
   "support.kofiAction": ["前往 Ko-fi", "Open Ko-fi"],
+  "support.kofiCta": ["前往 Ko-fi 支持 ↗", "Support on Ko-fi ↗"],
   "support.altOverseas": [
     "身在海外？通过 Ko-fi（PayPal / 银行卡）支持",
     "Outside China? Support via Ko-fi (PayPal / Card)"
@@ -4085,12 +4097,20 @@ var DICT = {
   "support.altChina": ["使用微信或支付宝赞赏", "Using WeChat Pay or Alipay?"],
   "support.alreadyBtn": ["我已支持", "I've supported"],
   "support.alreadyDone": ["感谢你的支持 ❤️", "Thanks for your support ❤️"],
+  "support.supportedDone": ["感谢支持", "Thank you"],
   "support.thanksNotice": [
     "感谢你的支持 ❤️ 祝阅读与笔记愉快",
     "Thank you for supporting InkTrans ❤️ Happy reading & note-taking"
   ],
+  "support.thanksToast": [
+    "感谢你的支持，祝阅读与笔记愉快",
+    "Thank you for supporting InkTrans!"
+  ],
   "support.github": ["GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)"],
+  "support.githubTitle": ["GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)"],
+  "support.githubShort": ["GitHub", "GitHub"],
   "support.email": ["邮件反馈", "Email feedback"],
+  "support.emailShort": ["邮件反馈", "Email"],
   "support.localNote": [
     "纯本地运行 · 零广告 · 永久免费开源",
     "Local-only · Ad-free · Free & open-source"
@@ -4918,6 +4938,7 @@ __export(services_exports, {
 
 // src/services/free.js
 var MODULE_CACHE = /* @__PURE__ */ new Map();
+var BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
 var DEFAULT_CNKI_REGEX = "(查看名企职位.+?https://dict\\.cnki\\.net[a-zA-Z./]+\\.html?)";
 var CNKI_AES_KEY = "4e87183cfd3a45fe";
 var CNKI_TOKEN_TTL_MS = 3e5;
@@ -4996,8 +5017,17 @@ function makeHttpError(status, body, fallback) {
   err.body = body;
   return err;
 }
+function withBrowserHeaders(headers) {
+  const merged = headers && typeof headers === "object" ? { ...headers } : {};
+  const hasUa = Object.keys(merged).some((k) => k.toLowerCase() === "user-agent");
+  if (!hasUa) {
+    merged["User-Agent"] = BROWSER_USER_AGENT;
+  }
+  return merged;
+}
 async function fetchJson(http, url, opts = {}) {
-  const res = typeof http.requestJson === "function" ? await http.requestJson(url, opts) : await http.request(url, opts);
+  const reqOpts = { ...opts, headers: withBrowserHeaders(opts.headers) };
+  const res = typeof http.requestJson === "function" ? await http.requestJson(url, reqOpts) : await http.request(url, reqOpts);
   if (res.ok === false || typeof res.status === "number" && (res.status < 200 || res.status >= 300)) {
     throw makeHttpError(res.status, res.body);
   }
@@ -5009,7 +5039,8 @@ async function fetchJson(http, url, opts = {}) {
   return { data, status: res.status, headers: res.headers || {}, body: res.body };
 }
 async function fetchText(http, url, opts = {}) {
-  const res = await http.request(url, opts);
+  const reqOpts = { ...opts, headers: withBrowserHeaders(opts.headers) };
+  const res = await http.request(url, reqOpts);
   if (res.ok === false || typeof res.status === "number" && (res.status < 200 || res.status >= 300)) {
     throw makeHttpError(res.status, res.body);
   }
@@ -5113,7 +5144,10 @@ async function bingTranslateBatch(http, batch, from, to, signal) {
   const url = `https://edge.microsoft.com/translate/translatetext?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&isEnterpriseClient=false`;
   const { data } = await fetchJson(http, url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": BROWSER_USER_AGENT
+    },
     body: JSON.stringify(batch),
     signal
   });
@@ -5265,7 +5299,11 @@ function createGoogleTranslator(defaultBase, endpointKey) {
         `q=${encodeURIComponent(chunk)}`
       ].join("&");
       const url = `${baseUrl}/translate_a/single?${params}`;
-      const { data } = await fetchJson(http, url, { method: "GET", signal: req.signal });
+      const { data } = await fetchJson(http, url, {
+        method: "GET",
+        headers: { "User-Agent": BROWSER_USER_AGENT },
+        signal: req.signal
+      });
       const parsed = parseGoogleSingleResponse(data);
       out.push(parsed.text);
       if (!detectedFrom && parsed.detectedFrom) detectedFrom = parsed.detectedFrom;
@@ -5312,7 +5350,10 @@ async function translateHuoshanWeb(req, env) {
       try {
         const { data } = await fetchJson(http, endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": BROWSER_USER_AGENT
+          },
           body: JSON.stringify({
             source_language: from,
             target_language: to,
@@ -5375,7 +5416,10 @@ async function translateYoudaoFree(req, env) {
     const body = new URLSearchParams({ from, to, q: chunk }).toString();
     const { data } = await fetchJson(http, "https://aidemo.youdao.com/trans", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": BROWSER_USER_AGENT
+      },
       body,
       signal: req.signal
     });
@@ -5405,6 +5449,7 @@ async function getCnkiToken(http, cacheMap, signal, forceRefresh = false) {
   }
   const { data } = await fetchJson(http, "https://dict.cnki.net/fyzs-front-api/getToken", {
     method: "GET",
+    headers: { "User-Agent": BROWSER_USER_AGENT },
     signal
   });
   const token = typeof data?.data === "string" ? data.data : typeof data?.token === "string" ? data.token : "";
@@ -5436,7 +5481,8 @@ async function translateCnki(req, env) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Token: token
+          Token: token,
+          "User-Agent": BROWSER_USER_AGENT
         },
         body: JSON.stringify({ words: encrypted, translateType: null }),
         signal: req.signal
@@ -5493,7 +5539,10 @@ async function translateIciba(req, env) {
       try {
         const { data } = await fetchJson(http, url, {
           method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": BROWSER_USER_AGENT
+          },
           body,
           signal: req.signal
         });
@@ -5558,7 +5607,10 @@ async function getHaiciAppId(http, cacheMap, signal, forceRefresh = false) {
   }
   const { body } = await fetchText(http, "https://capi.dict.cn/fanyi.php", {
     method: "GET",
-    headers: { Referer: "https://fanyi.dict.cn/" },
+    headers: {
+      Referer: "https://fanyi.dict.cn/",
+      "User-Agent": BROWSER_USER_AGENT
+    },
     signal
   });
   const appId = extractHaiciAppId(body);
@@ -5590,7 +5642,11 @@ async function translateHaici(req, env) {
     for (let attempt = 0; attempt < 2; attempt++) {
       const url = `https://api.microsofttranslator.com/V2/Ajax.svc/TranslateArray?appId=${encodeURIComponent(appId)}&texts=${encodeURIComponent(JSON.stringify([chunk]))}&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
       try {
-        const res = await fetchText(http, url, { method: "GET", signal: req.signal });
+        const res = await fetchText(http, url, {
+          method: "GET",
+          headers: { "User-Agent": BROWSER_USER_AGENT },
+          signal: req.signal
+        });
         const clean = res.body.replace(/^\uFEFF/, "").trim();
         data = JSON.parse(clean);
         if (typeof data === "string" && /appId|expired|invalid/i.test(data) && attempt === 0) {
@@ -5666,7 +5722,11 @@ async function translateMyMemory(req, env) {
     });
     if (email) params.set("de", email);
     const url = `https://api.mymemory.translated.net/get?${params.toString()}`;
-    const { data } = await fetchJson(http, url, { method: "GET", signal: req.signal });
+    const { data } = await fetchJson(http, url, {
+      method: "GET",
+      headers: { "User-Agent": BROWSER_USER_AGENT },
+      signal: req.signal
+    });
     if (String(data?.responseStatus) !== "200") {
       const msg = data?.responseDetails || data?.responseData?.translatedText || `MyMemory error ${data?.responseStatus}`;
       throw new Error(String(msg));
@@ -5720,7 +5780,8 @@ async function translateTencentTransmart(req, env) {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Referer: "https://transmart.qq.com/zh-CN/index"
+        Referer: "https://transmart.qq.com/zh-CN/index",
+        "User-Agent": BROWSER_USER_AGENT
       },
       body: JSON.stringify(payload),
       signal: req.signal
@@ -5785,7 +5846,10 @@ async function translateDeeplx(req, env) {
     const url = `${baseEndpoint}${sep}client=chrome-extension,1.28.0&method=LMT_handle_texts`;
     const { data } = await fetchJson(http, url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": BROWSER_USER_AGENT
+      },
       body: bodyStr,
       signal: req.signal
     });
@@ -16280,6 +16344,7 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
   let lastSyncedRawTaskId = null;
   let activeDragCleanup = null;
   let activeResizeCleanup = null;
+  let lastInsideInteractionTs = 0;
   let copyFeedbackTimer = null;
   let layoutRafId = null;
   let overflowRafId = null;
@@ -16760,6 +16825,7 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
     }
   }
   const onBodyScroll = () => {
+    lastInsideInteractionTs = Date.now();
     updateOverflowState();
   };
   bodyEl.addEventListener("scroll", onBodyScroll, { passive: true });
@@ -17492,6 +17558,7 @@ ${res}`, i18n);
       return;
     }
     e.preventDefault();
+    lastInsideInteractionTs = Date.now();
     closeMoreMenu();
     stopActiveDrag();
     const startX = e.clientX;
@@ -17534,6 +17601,7 @@ ${res}`, i18n);
     if (e.button !== 0 || disposed) return;
     e.preventDefault();
     e.stopPropagation();
+    lastInsideInteractionTs = Date.now();
     closeMoreMenu();
     stopActiveResize();
     const startX = e.clientX;
@@ -17578,15 +17646,45 @@ ${res}`, i18n);
   }
   headEl.addEventListener("mousedown", onHeadMouseDown);
   resizeHandleEl.addEventListener("mousedown", onResizeMouseDown);
-  function onDocMouseDown(e) {
+  function isProtectedOverlayTarget(target) {
+    if (!target || typeof target.closest !== "function") return false;
+    return Boolean(
+      target.closest(
+        ".mzt-popup, .mzt-dialog-card, .mzt-dialog-layer, .modal, .modal-backdrop, .palette-backdrop"
+      )
+    );
+  }
+  function hasHigherOverlayOpen() {
+    if (typeof document === "undefined") return false;
+    try {
+      const nodes = document.querySelectorAll(
+        ".mzt-dialog-card, .modal, .modal-backdrop, .palette-backdrop"
+      );
+      for (const node of nodes) {
+        if (!node || node.hidden || node.classList?.contains("is-hidden")) continue;
+        const st = globalThis.getComputedStyle?.(node);
+        if (st && (st.display === "none" || st.visibility === "hidden")) continue;
+        return true;
+      }
+    } catch {
+    }
+    return false;
+  }
+  function onDocOutsideDown(e) {
     if (!visible || disposed || activeDragCleanup || activeResizeCleanup) return;
     const target = e.target;
-    if (moreMenuOpen && target && !moreMenuEl.contains(target) && !moreBtn.contains(target)) {
+    if (target && popupEl.contains(target)) {
+      lastInsideInteractionTs = Date.now();
+      if (moreMenuOpen && !moreMenuEl.contains(target) && !moreBtn.contains(target)) {
+        closeMoreMenu();
+      }
+      return;
+    }
+    if (moreMenuOpen) {
       closeMoreMenu();
     }
     if (pinned) return;
-    if (target && popupEl.contains(target)) return;
-    if (target && typeof target.closest === "function" && target.closest(".mzt-dialog-layer, .palette-backdrop")) {
+    if (isProtectedOverlayTarget(target)) {
       return;
     }
     hide(false);
@@ -17594,12 +17692,21 @@ ${res}`, i18n);
   function onDocKeyDown(e) {
     if (!visible || disposed) return;
     if (e.key === "Escape" && !e.isComposing) {
+      if (e.defaultPrevented || hasHigherOverlayOpen()) return;
       if (moreMenuOpen) {
+        e.preventDefault();
         e.stopPropagation();
         closeMoreMenu();
         return;
       }
+      if (drawerExpanded) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleDrawer(false);
+        return;
+      }
       if (!pinned || popupEl.contains(document.activeElement)) {
+        e.preventDefault();
         e.stopPropagation();
         hide(true);
       }
@@ -17618,7 +17725,8 @@ ${res}`, i18n);
       positionMoreMenu();
     }
   }
-  document.addEventListener("mousedown", onDocMouseDown, true);
+  document.addEventListener("pointerdown", onDocOutsideDown, true);
+  document.addEventListener("mousedown", onDocOutsideDown, true);
   document.addEventListener("keydown", onDocKeyDown);
   globalThis.window?.addEventListener?.("resize", onWindowResize);
   const unsubTask = typeof rt?.on === "function" ? rt.on("task", (task) => {
@@ -17749,6 +17857,18 @@ ${res}`, i18n);
   function isPinned() {
     return pinned && !disposed;
   }
+  function isInteracting() {
+    if (disposed || !visible) return false;
+    if (activeDragCleanup || activeResizeCleanup) return true;
+    if (moreMenuOpen || drawerExpanded) return true;
+    if (Date.now() - lastInsideInteractionTs < 400) return true;
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    if (activeEl && popupEl.contains(activeEl)) return true;
+    return false;
+  }
+  function hideIfUnpinned() {
+    return hide(false);
+  }
   function setReadingMode(isReading) {
     const next = Boolean(isReading);
     if (readingMode === next) return;
@@ -17768,6 +17888,7 @@ ${res}`, i18n);
     drawerExpanded = false;
     rawExpanded = false;
     moreMenuOpen = false;
+    lastInsideInteractionTs = 0;
     stopActiveDrag();
     stopActiveResize();
     if (copyFeedbackTimer !== null) {
@@ -17792,7 +17913,8 @@ ${res}`, i18n);
     bodyEl.removeEventListener("scroll", onBodyScroll);
     headEl.removeEventListener("mousedown", onHeadMouseDown);
     resizeHandleEl.removeEventListener("mousedown", onResizeMouseDown);
-    document.removeEventListener("mousedown", onDocMouseDown, true);
+    document.removeEventListener("pointerdown", onDocOutsideDown, true);
+    document.removeEventListener("mousedown", onDocOutsideDown, true);
     document.removeEventListener("keydown", onDocKeyDown);
     globalThis.window?.removeEventListener?.("resize", onWindowResize);
     if (typeof unsubTask === "function") {
@@ -17815,8 +17937,10 @@ ${res}`, i18n);
     show,
     update,
     hide,
+    hideIfUnpinned,
     isVisible,
     isPinned,
+    isInteracting,
     setReadingMode,
     getElement,
     dispose
@@ -19330,34 +19454,6 @@ __export(standalone_exports, {
   createStandaloneController: () => createStandaloneController
 });
 var VIEW_ID = "standalone";
-var SVG_NS3 = "http://www.w3.org/2000/svg";
-function makeCoffeeIcon2(size = 14) {
-  const svg = document.createElementNS(SVG_NS3, "svg");
-  svg.setAttribute("xmlns", SVG_NS3);
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.8");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  svg.setAttribute("focusable", "false");
-  svg.setAttribute("class", "mzt-icon mzt-icon-coffee");
-  const paths = [
-    "M10 2v2",
-    "M14 2v2",
-    "M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1",
-    "M6 2v2"
-  ];
-  for (const d of paths) {
-    const p = document.createElementNS(SVG_NS3, "path");
-    p.setAttribute("d", d);
-    svg.appendChild(p);
-  }
-  return svg;
-}
 function makeI18nHelper2(i18n, ctx) {
   const isZh = () => {
     try {
@@ -19523,15 +19619,17 @@ function createStandaloneController({ ctx, rt, services, i18n, actions = {} } = 
     };
     const nodes = [];
     const addBtn = (iconNameOrNode, label, title, handler, { requireInst = true, action = "" } = {}) => {
-      const iconEl = iconNameOrNode && typeof iconNameOrNode === "object" ? iconNameOrNode : svgIcon(iconNameOrNode, 14);
+      const iconEl = iconNameOrNode && typeof iconNameOrNode === "object" ? iconNameOrNode : svgIcon(iconNameOrNode, 15);
+      const tipText = title || label;
+      const ariaLabel = label || title;
       const btn = el(
         "button",
         {
           type: "button",
           class: "toolbar-button",
           dataset: action ? { action } : void 0,
-          title: title || label,
-          aria: { label: title || label },
+          title: tipText,
+          aria: { label: ariaLabel },
           on: {
             click: () => {
               const inst = getInstanceForToolbar(view);
@@ -19540,8 +19638,7 @@ function createStandaloneController({ ctx, rt, services, i18n, actions = {} } = 
             }
           }
         },
-        iconEl,
-        el("span", { text: label })
+        iconEl
       );
       host.appendChild(btn);
       nodes.push(btn);
@@ -19555,42 +19652,46 @@ function createStandaloneController({ ctx, rt, services, i18n, actions = {} } = 
     addBtn(
       "fileText",
       L3("standalone.pullSelection", "提取选区", "Pull selection"),
-      L3("standalone.pullSelectionTip", "提取编辑器当前选中文本并并发翻译", "Pull editor selection and translate"),
-      (inst) => inst.pullSelectionAndTranslate()
+      L3("standalone.pullSelectionTip", "提取选区：拉取编辑器当前选中文本并并发翻译", "Pull selection: translate current editor selection"),
+      (inst) => inst.pullSelectionAndTranslate(),
+      { action: "pull-selection" }
     );
     addBtn(
       "refresh",
       L3("standalone.retranslateAll", "全部重译", "Retranslate all"),
-      L3("standalone.retranslateAllTip", "强制重新翻译所有对比引擎（Ctrl/⌘ + Enter）", "Retranslate all columns (skip cache)"),
+      L3("standalone.retranslateAllTip", "全部重译：强制重新翻译所有对比引擎（Ctrl/⌘ + Enter）", "Retranslate all columns (skip cache, Ctrl/⌘ + Enter)"),
       (inst) => {
         void inst.translateAll({ noCache: true });
-      }
+      },
+      { action: "retranslate-all" }
     );
     addBtn(
       "plus",
-      L3("standalone.addEngine", "添加对比引擎", "Add engine"),
-      L3("standalone.addEngineTip", "新增一个对比引擎列并保存配置", "Add a comparison engine column"),
-      (inst) => inst.addNextColumn()
+      L3("btn.addColumn", "添加对比列", "Add engine column"),
+      L3("standalone.addEngineTip", "添加对比列：新增一个对比引擎列并保存配置", "Add column: add a comparison engine column"),
+      (inst) => inst.addNextColumn(),
+      { action: "add-column" }
     );
     addBtn(
       "swap",
-      L3("standalone.swapLang", "互换语言", "Swap"),
-      L3("standalone.swapLangTip", "互换源语言与目标语言", "Swap source and target languages"),
+      L3("standalone.swapLang", "互换语言", "Swap languages"),
+      L3("standalone.swapLangTip", "互换语言：交换源语言与目标语言", "Swap source and target languages"),
       (inst) => {
         void inst.swapLanguages();
-      }
+      },
+      { action: "swap-lang" }
     );
-    addSep();
     addBtn(
       "trash",
       L3("btn.clear", "清空", "Clear"),
-      L3("standalone.clearTip", "清空原文与所有列译文", "Clear source and all column outputs"),
-      (inst) => inst.clearAll()
+      L3("standalone.clearTip", "清空：清空原文与所有列译文", "Clear source and all column outputs"),
+      (inst) => inst.clearAll(),
+      { action: "clear" }
     );
     addSep();
     addBtn(
       "settings",
-      L3("standalone.settings", "设置", "Settings"),
+      L3("btn.openSettings", "插件设置", "Settings"),
       L3("btn.openSettingsTip", "打开墨译设置", "Open InkTrans settings"),
       () => {
         const fn = actions.onOpenSettings || actions.openSettings;
@@ -19601,9 +19702,9 @@ function createStandaloneController({ ctx, rt, services, i18n, actions = {} } = 
       { requireInst: false, action: "settings" }
     );
     addBtn(
-      makeCoffeeIcon2(14),
-      L3("standalone.support", "赞助", "Support"),
-      L3("btn.supportTip", "支持与赞助 ☕", "Support & Sponsor ☕"),
+      "coffee",
+      L3("btn.support", "支持与赞助", "Support & Sponsor"),
+      L3("btn.support", "支持与赞助", "Support & Sponsor"),
       () => {
         const fn = actions.openSupport || actions.onOpenSupport;
         if (typeof fn === "function") {
@@ -20642,7 +20743,7 @@ var REPO_URL = "https://github.com/ChaoQiezi/morz-inktrans";
 var FEEDBACK_EMAIL = "chaoqiezi.one@gmail.com";
 
 // src/ui/dialogs.js
-var SVG_NS4 = "http://www.w3.org/2000/svg";
+var SVG_NS3 = "http://www.w3.org/2000/svg";
 var DIALOG_SVG_SHAPES = {
   coffee: [
     ["path", { d: "M10 2v2" }],
@@ -20661,6 +20762,10 @@ var DIALOG_SVG_SHAPES = {
   star: [
     ["polygon", { points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" }]
   ],
+  github: [
+    ["path", { d: "M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" }],
+    ["path", { d: "M9 18c-4.51 2-5-2-7-2" }]
+  ],
   mail: [
     ["rect", { width: "20", height: "16", x: "2", y: "4", rx: "2" }],
     ["path", { d: "m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" }]
@@ -20669,8 +20774,8 @@ var DIALOG_SVG_SHAPES = {
 function makeDialogSvg(name, size = 14) {
   const shapes = DIALOG_SVG_SHAPES[name];
   if (!shapes) return svgIcon(name, size);
-  const svg = document.createElementNS(SVG_NS4, "svg");
-  svg.setAttribute("xmlns", SVG_NS4);
+  const svg = document.createElementNS(SVG_NS3, "svg");
+  svg.setAttribute("xmlns", SVG_NS3);
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -20683,7 +20788,7 @@ function makeDialogSvg(name, size = 14) {
   svg.setAttribute("focusable", "false");
   svg.setAttribute("class", `mzt-icon mzt-icon-${name}`);
   for (const [tag, attrs] of shapes) {
-    const node = document.createElementNS(SVG_NS4, tag);
+    const node = document.createElementNS(SVG_NS3, tag);
     for (const [k, v] of Object.entries(attrs)) {
       node.setAttribute(k, v);
     }
@@ -20811,7 +20916,7 @@ function buildOutputPath(srcPath, mode, to = "zh-Hans", index = 0) {
 function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {}) {
   const { isZh, L: L3 } = makeI18nHelper3(i18n, ctx);
   let disposed = false;
-  let supportQrTab = "wechat";
+  let supportQrTab = null;
   let cachedSupporter = false;
   const openCardsByKind = /* @__PURE__ */ new Map();
   const openCards = /* @__PURE__ */ new Set();
@@ -20850,6 +20955,7 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
     const card = el("div", {
       class: cardClass ? ["mzt-dialog-card", cardClass] : "mzt-dialog-card",
       role: "dialog",
+      dataset: kind ? { kind } : void 0,
       aria: { modal: "false", label: title || "" },
       style: cardStyle
     });
@@ -20857,7 +20963,7 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
       "button",
       {
         type: "button",
-        class: "mzt-icon-btn",
+        class: "mzt-icon-btn mzt-dialog-close",
         title: L3("btn.close", "关闭", "Close"),
         aria: { label: L3("btn.close", "关闭", "Close") }
       },
@@ -22658,7 +22764,7 @@ ${warnings.join("\n")}`,
       title: L3("support.title", "支持墨译 (InkTrans)", "Support InkTrans"),
       iconNode: makeDialogSvg("coffee", 15),
       cardClass: "mzt-support-card",
-      width: 420
+      width: 460
     });
     if (!dlg) return null;
     let cardClosed = false;
@@ -22666,211 +22772,73 @@ ${warnings.join("\n")}`,
       cardClosed = true;
     });
     const zh = isZh();
-    const introEl = el("p", {
-      class: "mzt-support-intro",
-      style: {
-        margin: "0",
-        fontSize: "12.5px",
-        lineHeight: "1.6",
-        color: "var(--mzt-text)"
-      },
-      text: L3(
-        "support.intro",
-        "墨译（InkTrans）完全免费开源、纯本地运行、无广告。如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡 ☕",
-        "InkTrans is completely free, open-source, local-only, and ad-free. If it saves you time while reading and taking notes, feel free to buy the author a coffee ☕"
-      )
-    });
-    const thankedBadge = el(
-      "div",
-      {
-        class: "mzt-badge mzt-badge-cache mzt-support-badge",
-        hidden: !cachedSupporter,
-        style: {
-          marginTop: "8px",
-          padding: "3px 9px",
-          gap: "5px",
-          alignSelf: "flex-start"
-        }
-      },
-      makeDialogSvg("heart", 12),
-      el("span", {
-        text: L3(
-          "support.thankedBadge",
-          "感谢你的支持 ❤️ 你的鼓励是墨译持续打磨的动力",
-          "Thank you for supporting InkTrans ❤️ Your kindness keeps it growing"
-        )
-      })
-    );
-    const heroSec = el(
-      "div",
-      { class: "mzt-support-hero", style: { display: "flex", flexDirection: "column" } },
-      introEl,
-      thankedBadge
-    );
-    const buildDomesticQrCard = () => {
-      const qrCard = el("div", {
-        class: "mzt-support-qr-card",
-        style: {
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: "10px",
-          padding: "12px",
-          border: "1px solid var(--mzt-border)",
-          borderRadius: "var(--mzt-radius)",
-          background: "var(--mzt-panel)"
-        }
-      });
-      const seg = el("div", {
-        class: "mzt-support-seg",
-        role: "radiogroup",
-        aria: { label: L3("support.sponsorGroup", "请作者喝杯咖啡", "Buy me a coffee") },
-        style: {
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "4px",
-          padding: "3px",
-          borderRadius: "var(--mzt-radius-sm)",
-          border: "1px solid var(--mzt-border)",
-          background: "var(--mzt-bg)"
-        }
-      });
-      const qrImg = el("img", {
-        class: "mzt-support-qr-img",
-        attrs: {
-          width: "176",
-          height: "176",
-          decoding: "async"
-        },
-        style: {
-          display: "block",
-          width: "176px",
-          height: "176px",
-          objectFit: "contain",
-          borderRadius: "6px"
-        }
-      });
-      const qrFrame = el(
-        "div",
-        {
-          class: "mzt-support-qr-frame",
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: "188px",
-            height: "188px",
-            padding: "6px",
-            borderRadius: "10px",
-            background: "#ffffff",
-            border: "1px solid rgba(0, 0, 0, 0.1)"
-          }
-        },
-        qrImg
-      );
-      const qrHint = el("p", {
-        class: "mzt-support-qr-hint mzt-muted",
-        style: { margin: "0", fontSize: "11.5px", textAlign: "center" }
-      });
-      const modes = [
-        {
-          id: "wechat",
-          label: L3("support.wechat", "微信赞赏", "WeChat Pay"),
-          hint: L3("support.wechatHint", "打开微信扫一扫赞赏", "Scan with WeChat to tip"),
-          alt: L3("support.qrAltWechat", "微信赞赏码", "WeChat reward QR code"),
-          src: WECHAT_QR_DATA_URL
-        },
-        {
-          id: "alipay",
-          label: L3("support.alipay", "支付宝", "Alipay"),
-          hint: L3("support.alipayHint", "打开支付宝扫一扫支持", "Scan with Alipay to tip"),
-          alt: L3("support.qrAltAlipay", "支付宝收款码", "Alipay QR code"),
-          src: ALIPAY_QR_DATA_URL
-        }
-      ];
-      const modeButtons = /* @__PURE__ */ new Map();
-      const selectMode = (modeId) => {
-        const chosen = modes.find((m) => m.id === modeId) || modes[0];
-        supportQrTab = chosen.id;
-        for (const m of modes) {
-          const on = m.id === chosen.id;
-          const btn = modeButtons.get(m.id);
-          if (btn) {
-            btn.classList.toggle("is-active", on);
-            btn.classList.toggle("is-on", on);
-            btn.setAttribute("aria-checked", on ? "true" : "false");
-          }
-        }
-        qrImg.src = chosen.src;
-        qrImg.alt = chosen.alt;
-        qrHint.textContent = chosen.hint;
-      };
-      for (const m of modes) {
-        const btn = el("button", {
-          type: "button",
-          class: "mzt-btn mzt-support-seg-btn",
-          role: "radio",
-          dataset: { mode: m.id },
-          text: m.label,
-          on: { click: () => selectMode(m.id) }
-        });
-        modeButtons.set(m.id, btn);
-        seg.appendChild(btn);
-      }
-      qrCard.append(seg, qrFrame, qrHint);
-      selectMode(supportQrTab || "wechat");
-      return qrCard;
-    };
-    const buildKofiCard = () => el(
-      "a",
-      {
-        class: "mzt-support-kofi-card",
-        href: KOFI_URL,
-        target: "_blank",
-        rel: "noopener noreferrer",
-        style: {
-          display: "flex",
-          alignItems: "center",
-          gap: "10px",
-          padding: "10px 12px",
-          border: "1px solid var(--mzt-border)",
-          borderRadius: "var(--mzt-radius)",
-          background: "var(--mzt-panel)",
-          color: "var(--mzt-strong)",
-          textDecoration: "none"
-        }
-      },
-      el(
-        "span",
-        {
-          class: "mzt-support-kofi-icon",
-          style: {
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: "30px",
-            height: "30px",
-            borderRadius: "var(--mzt-radius-sm)",
-            background: "var(--mzt-accent-soft)",
-            color: "var(--mzt-accent)",
-            flexShrink: "0"
-          }
-        },
-        makeDialogSvg("coffee", 15)
+    const introEl = el(
+      "p",
+      { class: "mzt-support-intro" },
+      L3(
+        "support.introLine1",
+        "墨译 (InkTrans) 免费开源、纯本地运行、无广告。",
+        "InkTrans is free, open-source, local-only, and ad-free."
       ),
+      el("br"),
+      L3(
+        "support.introLine2",
+        "如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡。",
+        "If it saves you time while reading and writing, consider buying me a coffee."
+      )
+    );
+    const heroSec = el("div", { class: "mzt-support-hero" }, introEl);
+    const wechatTab = {
+      id: "wechat",
+      kind: "qr",
+      label: L3("support.tabWechat", "微信赞赏", "WeChat"),
+      hint: L3("support.wechatHint", "打开微信扫一扫赞赏", "Scan with WeChat to tip"),
+      alt: L3("support.qrAltWechat", "微信赞赏码", "WeChat reward QR code"),
+      src: WECHAT_QR_DATA_URL
+    };
+    const alipayTab = {
+      id: "alipay",
+      kind: "qr",
+      label: L3("support.tabAlipay", "支付宝", "Alipay"),
+      hint: L3("support.alipayHint", "打开支付宝扫一扫支持", "Scan with Alipay to tip"),
+      alt: L3("support.qrAltAlipay", "支付宝收款码", "Alipay QR code"),
+      src: ALIPAY_QR_DATA_URL
+    };
+    const kofiTab = {
+      id: "kofi",
+      kind: "kofi",
+      label: L3("support.tabKofi", "Ko-fi", "Ko-fi")
+    };
+    const tabs = zh ? [wechatTab, alipayTab, kofiTab] : [kofiTab, wechatTab, alipayTab];
+    const seg = el("div", {
+      class: "mzt-support-seg",
+      role: "tablist",
+      aria: { label: L3("support.sponsorGroup", "请作者喝杯咖啡", "Buy me a coffee") }
+    });
+    const qrImg = el("img", {
+      class: "mzt-support-qr-img",
+      attrs: {
+        width: "168",
+        height: "168",
+        decoding: "async"
+      }
+    });
+    const qrFrame = el("div", { class: "mzt-support-qr-frame" }, qrImg);
+    const qrHint = el("p", { class: "mzt-support-qr-hint mzt-muted" });
+    const qrWrap = el("div", { class: "mzt-support-qr-wrap", role: "tabpanel" }, qrFrame, qrHint);
+    const kofiPanel = el(
+      "div",
+      { class: "mzt-support-kofi-panel", role: "tabpanel", hidden: true },
+      el("div", { class: "mzt-support-kofi-icon" }, makeDialogSvg("coffee", 20)),
       el(
-        "span",
-        {
-          class: "mzt-grow",
-          style: { display: "flex", flexDirection: "column", gap: "2px" }
-        },
-        el("span", {
-          style: { fontSize: "12.5px", fontWeight: "600", color: "var(--mzt-strong)" },
+        "div",
+        { class: "mzt-support-kofi-copy" },
+        el("div", {
+          class: "mzt-support-kofi-title",
           text: L3("support.kofiTitle", "在 Ko-fi 上请喝咖啡", "Support on Ko-fi")
         }),
-        el("span", {
-          class: "mzt-muted",
-          style: { fontSize: "11.5px", lineHeight: "1.4" },
+        el("p", {
+          class: "mzt-support-kofi-desc mzt-muted",
           text: L3(
             "support.kofiDesc",
             "支持 PayPal 与国际银行卡，零平台抽成",
@@ -22879,60 +22847,82 @@ ${warnings.join("\n")}`,
         })
       ),
       el(
-        "span",
+        "a",
         {
-          class: "mzt-btn mzt-ghost",
-          style: { flexShrink: "0", pointerEvents: "none" }
+          class: "mzt-btn mzt-primary mzt-support-kofi-btn",
+          href: KOFI_URL,
+          target: "_blank",
+          rel: "noopener noreferrer"
         },
-        el("span", { text: L3("support.kofiAction", "前往 Ko-fi", "Open Ko-fi") }),
-        makeDialogSvg("external", 12)
+        el("span", {
+          text: L3("support.kofiCta", "前往 Ko-fi 支持 ↗", "Support on Ko-fi ↗")
+        })
       )
     );
-    const buildAltDetails = (summaryText, contentNode) => el(
-      "details",
-      {
-        class: "mzt-support-alt-details",
-        style: { marginTop: "2px" }
-      },
-      el("summary", {
-        class: "mzt-support-alt-summary mzt-muted",
-        style: { cursor: "pointer", fontSize: "12px", userSelect: "none", padding: "4px 2px" },
-        text: summaryText
-      }),
-      el("div", { class: "mzt-support-alt-body", style: { paddingTop: "8px" } }, contentNode)
-    );
-    const sponsorSec = el("div", {
-      class: "mzt-support-section",
-      style: { display: "flex", flexDirection: "column", gap: "8px" }
-    });
-    if (zh) {
-      sponsorSec.append(
-        buildDomesticQrCard(),
-        buildAltDetails(
-          L3(
-            "support.altOverseas",
-            "身在海外？通过 Ko-fi（PayPal / 银行卡）支持",
-            "Outside China? Support via Ko-fi (PayPal / Card)"
-          ),
-          buildKofiCard()
-        )
-      );
-    } else {
-      sponsorSec.append(
-        buildKofiCard(),
-        buildAltDetails(
-          L3("support.altChina", "使用微信或支付宝赞赏", "Using WeChat Pay or Alipay?"),
-          buildDomesticQrCard()
-        )
-      );
+    qrImg.src = wechatTab.src;
+    qrImg.alt = wechatTab.alt;
+    qrHint.textContent = wechatTab.hint;
+    const tabButtons = /* @__PURE__ */ new Map();
+    const selectTab = (tabId, remember = false) => {
+      const chosen = tabs.find((t) => t.id === tabId) || tabs[0];
+      if (remember) {
+        supportQrTab = chosen.id;
+      }
+      for (const t of tabs) {
+        const on = t.id === chosen.id;
+        const btn = tabButtons.get(t.id);
+        if (btn) {
+          btn.classList.toggle("is-active", on);
+          btn.classList.toggle("is-on", on);
+          btn.setAttribute("aria-selected", on ? "true" : "false");
+          btn.tabIndex = on ? 0 : -1;
+        }
+      }
+      if (chosen.kind === "qr") {
+        qrImg.src = chosen.src;
+        qrImg.alt = chosen.alt;
+        qrHint.textContent = chosen.hint;
+        qrWrap.hidden = false;
+        kofiPanel.hidden = true;
+      } else {
+        qrWrap.hidden = true;
+        kofiPanel.hidden = false;
+      }
+    };
+    for (const tab of tabs) {
+      const btn = el("button", {
+        type: "button",
+        class: "mzt-support-seg-btn",
+        role: "tab",
+        dataset: { mode: tab.id },
+        text: tab.label,
+        on: {
+          click: () => selectTab(tab.id, true),
+          keydown: (ev) => {
+            if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+            ev.preventDefault();
+            const idx = tabs.findIndex((t) => t.id === tab.id);
+            const nextIdx = ev.key === "ArrowRight" ? (idx + 1) % tabs.length : (idx - 1 + tabs.length) % tabs.length;
+            const nextTab = tabs[nextIdx];
+            selectTab(nextTab.id, true);
+            tabButtons.get(nextTab.id)?.focus?.();
+          }
+        }
+      });
+      tabButtons.set(tab.id, btn);
+      seg.appendChild(btn);
     }
+    const stageBody = el("div", { class: "mzt-support-stage-body" }, qrWrap, kofiPanel);
+    const stageCard = el("div", { class: "mzt-support-stage" }, seg, stageBody);
+    const initialTab = supportQrTab && tabs.some((t) => t.id === supportQrTab) ? supportQrTab : tabs[0].id;
+    selectTab(initialTab, false);
     const thanksLabelEl = el("span");
     const thanksBtn = el(
       "button",
       {
         type: "button",
-        class: "mzt-btn mzt-ghost mzt-support-thanks-btn",
-        style: { width: "100%", padding: "6px 10px" }
+        class: "mzt-support-thanks-btn",
+        aria: { pressed: "false" }
       },
       makeDialogSvg("heart", 13),
       thanksLabelEl
@@ -22940,10 +22930,10 @@ ${warnings.join("\n")}`,
     const syncSupporterUi = (supported) => {
       const on = Boolean(supported);
       cachedSupporter = on;
-      thankedBadge.hidden = !on;
       thanksBtn.classList.toggle("is-supported", on);
       thanksBtn.classList.toggle("is-active", on);
-      thanksLabelEl.textContent = on ? L3("support.alreadyDone", "感谢你的支持 ❤️", "Thanks for your support ❤️") : L3("support.alreadyBtn", "我已支持", "I've supported");
+      thanksBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      thanksLabelEl.textContent = on ? L3("support.supportedDone", "感谢支持", "Thank you") : L3("support.alreadyBtn", "我已支持", "I've supported");
     };
     syncSupporterUi(cachedSupporter);
     if (typeof ctx?.storage?.get === "function") {
@@ -22963,70 +22953,46 @@ ${warnings.join("\n")}`,
       notify3(
         ctx,
         L3(
-          "support.thanksNotice",
-          "感谢你的支持 ❤️ 祝阅读与笔记愉快",
-          "Thank you for supporting InkTrans ❤️ Happy reading & note-taking"
+          "support.thanksToast",
+          "感谢你的支持，祝阅读与笔记愉快",
+          "Thank you for supporting InkTrans!"
         ),
         "success",
-        3200
+        3e3
       );
     });
     const repoLink = el(
       "a",
       {
-        class: "mzt-btn mzt-support-link",
+        class: "mzt-support-link",
         href: REPO_URL,
         target: "_blank",
         rel: "noopener noreferrer",
-        title: REPO_URL,
-        style: { textDecoration: "none" }
+        title: L3("support.githubTitle", "GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)")
       },
-      makeDialogSvg("star", 12),
-      el("span", { text: L3("support.github", "GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)") })
+      makeDialogSvg("github", 12),
+      el("span", { text: L3("support.githubShort", "GitHub", "GitHub") })
     );
     const emailLink = el(
       "a",
       {
-        class: "mzt-btn mzt-support-link",
+        class: "mzt-support-link",
         href: `mailto:${FEEDBACK_EMAIL}`,
-        title: FEEDBACK_EMAIL,
-        style: { textDecoration: "none" }
+        title: FEEDBACK_EMAIL
       },
       makeDialogSvg("mail", 12),
-      el("span", { text: L3("support.email", "邮件反馈", "Email feedback") })
+      el("span", { text: L3("support.emailShort", "邮件反馈", "Email") })
     );
     const linksRow = el(
       "div",
-      {
-        class: "mzt-support-links mzt-row mzt-row-wrap",
-        style: { justifyContent: "center", gap: "8px" }
-      },
+      { class: "mzt-support-links" },
       repoLink,
+      el("span", { class: "mzt-support-links-sep", aria: { hidden: "true" }, text: "·" }),
       emailLink
     );
-    const supportFooter = el(
-      "div",
-      {
-        class: "mzt-support-footer",
-        style: { display: "flex", flexDirection: "column", gap: "8px", paddingTop: "2px" }
-      },
-      thanksBtn,
-      linksRow
-    );
-    dlg.body.append(heroSec, sponsorSec, supportFooter);
-    dlg.foot.append(
-      el("span", {
-        class: "mzt-muted mzt-grow",
-        style: { fontSize: "11px" },
-        text: L3("support.localNote", "纯本地运行 · 零广告 · 永久免费开源", "Local-only · Ad-free · Free & open-source")
-      }),
-      el("button", {
-        type: "button",
-        class: "mzt-btn",
-        text: L3("btn.close", "关闭", "Close"),
-        on: { click: () => dlg.close() }
-      })
-    );
+    dlg.body.append(heroSec, stageCard);
+    dlg.foot.classList.add("mzt-support-bottom");
+    dlg.foot.append(thanksBtn, linksRow);
     return dlg;
   };
   const dispose = () => {
@@ -23076,6 +23042,26 @@ __export(integration_exports, {
 });
 var SELECTION_DEBOUNCE_MS = 220;
 var POINTER_RELEASE_DEDUP_MS = 35;
+var MODIFIER_ONLY_KEYS = /* @__PURE__ */ new Set([
+  "Control",
+  "Meta",
+  "Alt",
+  "Shift",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "AltGraph",
+  "Fn",
+  "FnLock",
+  "Super",
+  "Hyper",
+  "OS",
+  "ContextMenu",
+  "Dead"
+]);
+var SCROLL_NAV_KEYS = /* @__PURE__ */ new Set(["PageUp", "PageDown"]);
+var CARET_CLEAR_KEYS = /* @__PURE__ */ new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
+var DIRECT_EDIT_KEYS = /* @__PURE__ */ new Set(["Backspace", "Delete", "Enter", "Tab", "Process"]);
 function safeCall(fn, fallback = void 0) {
   try {
     return fn();
@@ -23206,8 +23192,12 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
   const disposers = [];
   let readingModeState = false;
   let pointerDown = false;
+  let pluginUiPointerDown = false;
   let pendingPointerSelection = false;
   let lastReleaseTs = 0;
+  let lastOutsidePointerTs = 0;
+  let lastPluginUiPointerTs = 0;
+  let lastEditorKeyClearTs = 0;
   let lastPointerPos = null;
   let ctrlHeld = false;
   let concatLatched = false;
@@ -23218,6 +23208,10 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
   let statusHandle = null;
   let activeDocTranslateAbort = null;
   let visibleViewsCache = [];
+  let isSelfEditingDoc = false;
+  let selfEditSuppressUntil = 0;
+  let lastKnownDocPath = "";
+  let lastKnownViewKey = "";
   const isZh = () => {
     if (typeof i18n?.isZh === "function") return Boolean(i18n.isZh());
     const lang = safeCall(() => ctx?.i18n?.language?.(), "zh");
@@ -23613,13 +23607,33 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       concatLatched = true;
     }
   };
-  const onSelectionCleared = () => {
+  const onSelectionCleared = ({ closePopup = false } = {}) => {
     cancelPendingDebounce();
     pendingView = null;
     pendingPointerSelection = false;
     lastAutoSelectionKey = "";
     concatLatched = false;
-    hideUnpinnedPopup();
+    if (closePopup) {
+      hideUnpinnedPopup();
+    }
+  };
+  const isInteractingWithPopup = () => {
+    if (pluginUiPointerDown) return true;
+    if (Date.now() - lastPluginUiPointerTs < 400) return true;
+    if (safeCall(() => ui?.popup?.isInteracting?.(), false)) return true;
+    const activeEl = typeof globalThis.document !== "undefined" ? globalThis.document.activeElement : null;
+    if (isPluginUiNode(activeEl)) return true;
+    return false;
+  };
+  const hasExplicitClearTx = (update) => {
+    const txs = update?.transactions;
+    if (!Array.isArray(txs) || txs.length === 0) return false;
+    return txs.some((tx) => {
+      if (!tx || typeof tx.isUserEvent !== "function") return false;
+      return Boolean(
+        tx.isUserEvent("select.pointer") || tx.isUserEvent("select.keyboard") || tx.isUserEvent("input") || tx.isUserEvent("delete")
+      );
+    });
   };
   const isViewActiveForSelection = (view) => {
     if (!view || disposed || isAttachmentView()) return false;
@@ -23648,7 +23662,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     const sel = fromDom ? getSelectedTextAndRange(null) : getSelectedTextAndRange(view);
     const cleaned = normalizeText(sel.text, { splitChar: rt?.settings?.splitChar });
     if (!cleaned) {
-      onSelectionCleared();
+      onSelectionCleared({ closePopup: false });
       return;
     }
     const selKey = sel.range ? `${sel.range.docPath}:${sel.range.from}:${sel.range.to}:${cleaned}` : `dom:${cleaned}`;
@@ -23796,6 +23810,8 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       );
       return false;
     }
+    isSelfEditingDoc = true;
+    selfEditSuppressUntil = Date.now() + 250;
     try {
       if (formatted.replaceRange) {
         ctx.active.replaceRange(range.from, range.to, formatted.text);
@@ -23814,6 +23830,8 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
         "error"
       );
       return false;
+    } finally {
+      isSelfEditingDoc = false;
     }
   };
   const getExistingVaultPaths = async () => {
@@ -24449,32 +24467,47 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       null
     );
     addDisposer(unsubViewMode);
+    lastKnownViewKey = (() => {
+      const active = safeCall(() => ctx?.views?.active?.(), null);
+      return active ? `${active.kind || ""}:${active.id || ""}` : "";
+    })();
     const unsubViewsActive = safeCall(
-      () => ctx?.views?.onChange?.(() => {
+      () => ctx?.views?.onChange?.((info) => {
         if (disposed) return;
-        if (isAttachmentView()) {
-          onSelectionCleared();
+        const active = info && typeof info === "object" ? info : safeCall(() => ctx?.views?.active?.(), null);
+        const nextKey = active ? `${active.kind || ""}:${active.id || ""}` : "";
+        const changed = nextKey !== lastKnownViewKey;
+        lastKnownViewKey = nextKey;
+        if (isAttachmentView() || active?.kind === "attachment") {
+          onSelectionCleared({ closePopup: true });
+        } else if (changed && active?.kind && active.kind !== "editor") {
+          onSelectionCleared({ closePopup: true });
         }
       }),
       null
     );
     addDisposer(unsubViewsActive);
+    lastKnownDocPath = safeCall(() => ctx?.active?.path?.(), "") || "";
     const unsubPath = safeCall(
-      () => ctx?.active?.onPathChange?.(() => {
+      () => ctx?.active?.onPathChange?.((nextPath) => {
         if (disposed) return;
-        onSelectionCleared();
+        const resolvedPath = typeof nextPath === "string" ? nextPath : safeCall(() => ctx?.active?.path?.(), "") || "";
+        if (resolvedPath === lastKnownDocPath) return;
+        lastKnownDocPath = resolvedPath;
+        onSelectionCleared({ closePopup: true });
       }),
       null
     );
     addDisposer(unsubPath);
-    const unsubScroll = safeCall(
-      () => ctx?.active?.onScroll?.(() => {
+    const unsubDocChange = safeCall(
+      () => ctx?.active?.onChange?.((_text, _change) => {
         if (disposed) return;
-        hideUnpinnedPopup();
+        if (isSelfEditingDoc || Date.now() < selfEditSuppressUntil) return;
+        onSelectionCleared({ closePopup: true });
       }),
       null
     );
-    addDisposer(unsubScroll);
+    addDisposer(unsubDocChange);
     const unsubMultiViews = safeCall(
       () => ctx?.editor?.onViewsChange?.((views) => {
         if (disposed) return;
@@ -24516,7 +24549,10 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
                 if (!isViewActiveForSelection(view)) return;
                 const main = update.state?.selection?.main;
                 if (!main || main.empty || main.from === main.to) {
-                  onSelectionCleared();
+                  const now = Date.now();
+                  const explicitMouseOrKey = pointerDown || now - lastOutsidePointerTs < 350 || now - lastEditorKeyClearTs < 350 || hasExplicitClearTx(update);
+                  const shouldClose = !isInteractingWithPopup() && !update.viewportChanged && !update.focusChanged && view?.hasFocus !== false && explicitMouseOrKey;
+                  onSelectionCleared({ closePopup: shouldClose });
                   return;
                 }
                 pendingView = view;
@@ -24548,11 +24584,28 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     }
     const win = typeof globalThis.window !== "undefined" ? globalThis.window : null;
     const doc = typeof globalThis.document !== "undefined" ? globalThis.document : null;
+    const isEditorContentFocus = (target) => {
+      const elNode = target && target.nodeType === 1 ? target : target?.parentElement || null;
+      if (elNode && typeof elNode.closest === "function" && elNode.closest(".cm-content")) {
+        return true;
+      }
+      const activeEl = doc?.activeElement;
+      if (activeEl && typeof activeEl.closest === "function" && activeEl.closest(".cm-content")) {
+        return true;
+      }
+      return false;
+    };
     const handlePointerDown = (e) => {
       if (disposed) return;
       if (e.button !== void 0 && e.button !== 0) return;
-      if (isPluginUiNode(e.target)) return;
+      if (isPluginUiNode(e.target)) {
+        pluginUiPointerDown = true;
+        lastPluginUiPointerTs = Date.now();
+        return;
+      }
+      pluginUiPointerDown = false;
       pointerDown = true;
+      lastOutsidePointerTs = Date.now();
       pendingPointerSelection = false;
       cancelPendingDebounce();
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
@@ -24566,6 +24619,12 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     const handlePointerUp = (e, isMouseFallback = false) => {
       if (disposed) return;
       const now = Date.now();
+      if (pluginUiPointerDown || isPluginUiNode(e.target)) {
+        pluginUiPointerDown = false;
+        lastPluginUiPointerTs = now;
+        pendingPointerSelection = false;
+        return;
+      }
       if (isMouseFallback && !pointerDown && now - lastReleaseTs < POINTER_RELEASE_DEDUP_MS) {
         return;
       }
@@ -24574,10 +24633,6 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       lastReleaseTs = now;
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
         lastPointerPos = { x: e.clientX, y: e.clientY };
-      }
-      if (isPluginUiNode(e.target)) {
-        pendingPointerSelection = false;
-        return;
       }
       if (isAttachmentView()) {
         pendingPointerSelection = false;
@@ -24592,7 +24647,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
         const targetView = pendingView || getFocusedViewEntry()?.view || null;
         const main = targetView?.state?.selection?.main;
         if (main && (main.empty || main.from === main.to)) {
-          onSelectionCleared();
+          onSelectionCleared({ closePopup: !isInteractingWithPopup() });
           return;
         }
         scheduleAutoSelection(targetView, { concatOverride: modifierAtUp });
@@ -24609,7 +24664,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
         } else if (hadPointerDown) {
           const sel = getSelectedTextAndRange();
           if (!sel.text) {
-            onSelectionCleared();
+            onSelectionCleared({ closePopup: !isInteractingWithPopup() });
           }
         }
       }
@@ -24620,6 +24675,25 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
         ctrlHeld = true;
       }
       handleConfiguredHotkeys(e);
+      if (e.defaultPrevented) return;
+      if (!isReadingMode() && !isPluginUiNode(e.target) && isEditorContentFocus(e.target)) {
+        const key = String(e.key || "");
+        const hasComboMod = Boolean(e.ctrlKey || e.metaKey || e.altKey);
+        if (key === "Escape") return;
+        if (hasComboMod || MODIFIER_ONLY_KEYS.has(key)) return;
+        if (/^F([1-9]|1[0-2])$/.test(key)) return;
+        if (SCROLL_NAV_KEYS.has(key)) return;
+        if (CARET_CLEAR_KEYS.has(key)) {
+          if (!e.shiftKey) {
+            lastEditorKeyClearTs = Date.now();
+          }
+          return;
+        }
+        if (e.isComposing || key.length === 1 || DIRECT_EDIT_KEYS.has(key)) {
+          lastEditorKeyClearTs = Date.now();
+          onSelectionCleared({ closePopup: true });
+        }
+      }
     };
     const handleKeyUp = (e) => {
       if (disposed) return;
@@ -24636,6 +24710,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     const resetStuckModifiers = () => {
       ctrlHeld = false;
       pointerDown = false;
+      pluginUiPointerDown = false;
       pendingPointerSelection = false;
     };
     const handleVisibilityChange = () => {
@@ -24646,7 +24721,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     if (doc) {
       addDomListener(doc, "pointerdown", handlePointerDown, true);
       addDomListener(doc, "mousedown", (e) => {
-        if (!pointerDown) handlePointerDown(e);
+        if (!pointerDown && !pluginUiPointerDown) handlePointerDown(e);
       }, true);
       addDomListener(doc, "pointerup", (e) => handlePointerUp(e, false), true);
       addDomListener(doc, "mouseup", (e) => handlePointerUp(e, true), true);
@@ -24825,7 +24900,15 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     ctrlHeld = false;
     concatLatched = false;
     pointerDown = false;
+    pluginUiPointerDown = false;
     pendingPointerSelection = false;
+    lastOutsidePointerTs = 0;
+    lastPluginUiPointerTs = 0;
+    lastEditorKeyClearTs = 0;
+    isSelfEditingDoc = false;
+    selfEditSuppressUntil = 0;
+    lastKnownDocPath = "";
+    lastKnownViewKey = "";
     pendingView = null;
     lastAutoSelectionKey = "";
     visibleViewsCache = [];

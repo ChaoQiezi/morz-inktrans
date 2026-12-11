@@ -1,8 +1,9 @@
 // QuickPick 快捷选择面板（Morz SDK v1.18 ctx.ui.quickPick + 轻量降级浮卡）
-// 与 3 个轻量可拖动 document.body 浮卡工具（z-index: 80，严禁全屏阻断遮罩）：
+// 与 4 个轻量可拖动 document.body 浮卡工具（z-index: 1050，高于设置模态 900、低于 Toast 1100，严禁全屏阻断遮罩）：
 // 1. 密钥批量管理卡片（JSON 查看/编辑/校验/导入导出/一键测试，同步写入 Morz keyring）
 // 2. 自定义 GPT 1–3 重命名与快速配置卡片（≤20 字符显示名 + 协议/端点/模型 + 单槽测试）
 // 3. 整篇文档翻译卡片（双语新文件 / 纯译文新文件 / 替换当前选区 + 块级实时进度条 + 取消）
+// 4. 赞助与支持卡片（纯本地二维码 + Ko-fi 三等分切换，零后台联网）
 // 纯标准 Web / ES2022 ESM，禁止 Node 模块、禁止 innerHTML、禁止动态代码执行。
 
 import { LANGS, getLangName, normalizeLangCode } from "../core/languages.js";
@@ -46,6 +47,10 @@ const DIALOG_SVG_SHAPES = {
   ],
   star: [
     ["polygon", { points: "12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" }],
+  ],
+  github: [
+    ["path", { d: "M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4" }],
+    ["path", { d: "M9 18c-4.51 2-5-2-7-2" }],
   ],
   mail: [
     ["rect", { width: "20", height: "16", x: "2", y: "4", rx: "2" }],
@@ -217,7 +222,7 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
   const { isZh, L } = makeI18nHelper(i18n, ctx);
 
   let disposed = false;
-  let supportQrTab = "wechat";
+  let supportQrTab = null;
   let cachedSupporter = false;
   const openCardsByKind = new Map();
   const openCards = new Set();
@@ -233,7 +238,7 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     return false;
   };
 
-  // ── 轻量可拖动 body 浮卡基础容器（z-index: 80，无全屏阻断遮罩）──
+  // ── 轻量可拖动 body 浮卡基础容器（z-index: 1050，无全屏阻断遮罩）──
   const createFloatingCard = ({
     kind,
     title,
@@ -264,6 +269,7 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     const card = el("div", {
       class: cardClass ? ["mzt-dialog-card", cardClass] : "mzt-dialog-card",
       role: "dialog",
+      dataset: kind ? { kind } : undefined,
       aria: { modal: "false", label: title || "" },
       style: cardStyle,
     });
@@ -272,7 +278,7 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
       "button",
       {
         type: "button",
-        class: "mzt-icon-btn",
+        class: "mzt-icon-btn mzt-dialog-close",
         title: L("btn.close", "关闭", "Close"),
         aria: { label: L("btn.close", "关闭", "Close") },
       },
@@ -2329,14 +2335,14 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     };
   };
 
-  // ════════════════════════ 9. 浮卡五：支持与赞助（纯本地零联网、TreeTab 克制温暖风格）════════════════════════
+  // ════════════════════════ 9. 浮卡五：支持与赞助（纯本地零联网、三等分统一切换舞台）════════════════════════
   const openSupportDialog = () => {
     const dlg = createFloatingCard({
       kind: "support",
       title: L("support.title", "支持墨译 (InkTrans)", "Support InkTrans"),
       iconNode: makeDialogSvg("coffee", 15),
       cardClass: "mzt-support-card",
-      width: 420,
+      width: 460,
     });
     if (!dlg) return null;
 
@@ -2347,298 +2353,182 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
 
     const zh = isZh();
 
-    // 1) 温和坦诚的介绍语 + 信任制致谢徽标
-    const introEl = el("p", {
-      class: "mzt-support-intro",
-      style: {
-        margin: "0",
-        fontSize: "12.5px",
-        lineHeight: "1.6",
-        color: "var(--mzt-text)",
-      },
-      text: L(
-        "support.intro",
-        "墨译（InkTrans）完全免费开源、纯本地运行、无广告。如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡 ☕",
-        "InkTrans is completely free, open-source, local-only, and ad-free. If it saves you time while reading and taking notes, feel free to buy the author a coffee ☕"
+    // 1) 克制的两行导语（无彩色 Emoji，统一半角括号）
+    const introEl = el(
+      "p",
+      { class: "mzt-support-intro" },
+      L(
+        "support.introLine1",
+        "墨译 (InkTrans) 免费开源、纯本地运行、无广告。",
+        "InkTrans is free, open-source, local-only, and ad-free."
       ),
-    });
-
-    const thankedBadge = el(
-      "div",
-      {
-        class: "mzt-badge mzt-badge-cache mzt-support-badge",
-        hidden: !cachedSupporter,
-        style: {
-          marginTop: "8px",
-          padding: "3px 9px",
-          gap: "5px",
-          alignSelf: "flex-start",
-        },
-      },
-      makeDialogSvg("heart", 12),
-      el("span", {
-        text: L(
-          "support.thankedBadge",
-          "感谢你的支持 ❤️ 你的鼓励是墨译持续打磨的动力",
-          "Thank you for supporting InkTrans ❤️ Your kindness keeps it growing"
-        ),
-      })
+      el("br"),
+      L(
+        "support.introLine2",
+        "如果它为你的阅读与笔记省下了时间，欢迎请作者喝杯咖啡。",
+        "If it saves you time while reading and writing, consider buying me a coffee."
+      )
     );
 
-    const heroSec = el(
-      "div",
-      { class: "mzt-support-hero", style: { display: "flex", flexDirection: "column" } },
-      introEl,
-      thankedBadge
-    );
+    const heroSec = el("div", { class: "mzt-support-hero" }, introEl);
 
-    // 2) 微信赞赏 / 支付宝纯本地二维码分段切换卡片
-    const buildDomesticQrCard = () => {
-      const qrCard = el("div", {
-        class: "mzt-support-qr-card",
-        style: {
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: "10px",
-          padding: "12px",
-          border: "1px solid var(--mzt-border)",
-          borderRadius: "var(--mzt-radius)",
-          background: "var(--mzt-panel)",
-        },
-      });
-
-      const seg = el("div", {
-        class: "mzt-support-seg",
-        role: "radiogroup",
-        aria: { label: L("support.sponsorGroup", "请作者喝杯咖啡", "Buy me a coffee") },
-        style: {
-          display: "inline-flex",
-          alignItems: "center",
-          gap: "4px",
-          padding: "3px",
-          borderRadius: "var(--mzt-radius-sm)",
-          border: "1px solid var(--mzt-border)",
-          background: "var(--mzt-bg)",
-        },
-      });
-
-      const qrImg = el("img", {
-        class: "mzt-support-qr-img",
-        attrs: {
-          width: "176",
-          height: "176",
-          decoding: "async",
-        },
-        style: {
-          display: "block",
-          width: "176px",
-          height: "176px",
-          objectFit: "contain",
-          borderRadius: "6px",
-        },
-      });
-
-      // 无论深浅主题始终保持纯白卡片底，确保手机扫码秒识别
-      const qrFrame = el(
-        "div",
-        {
-          class: "mzt-support-qr-frame",
-          style: {
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: "188px",
-            height: "188px",
-            padding: "6px",
-            borderRadius: "10px",
-            background: "#ffffff",
-            border: "1px solid rgba(0, 0, 0, 0.1)",
-          },
-        },
-        qrImg
-      );
-
-      const qrHint = el("p", {
-        class: "mzt-support-qr-hint mzt-muted",
-        style: { margin: "0", fontSize: "11.5px", textAlign: "center" },
-      });
-
-      const modes = [
-        {
-          id: "wechat",
-          label: L("support.wechat", "微信赞赏", "WeChat Pay"),
-          hint: L("support.wechatHint", "打开微信扫一扫赞赏", "Scan with WeChat to tip"),
-          alt: L("support.qrAltWechat", "微信赞赏码", "WeChat reward QR code"),
-          src: WECHAT_QR_DATA_URL,
-        },
-        {
-          id: "alipay",
-          label: L("support.alipay", "支付宝", "Alipay"),
-          hint: L("support.alipayHint", "打开支付宝扫一扫支持", "Scan with Alipay to tip"),
-          alt: L("support.qrAltAlipay", "支付宝收款码", "Alipay QR code"),
-          src: ALIPAY_QR_DATA_URL,
-        },
-      ];
-
-      const modeButtons = new Map();
-      const selectMode = (modeId) => {
-        const chosen = modes.find((m) => m.id === modeId) || modes[0];
-        supportQrTab = chosen.id;
-        for (const m of modes) {
-          const on = m.id === chosen.id;
-          const btn = modeButtons.get(m.id);
-          if (btn) {
-            btn.classList.toggle("is-active", on);
-            btn.classList.toggle("is-on", on);
-            btn.setAttribute("aria-checked", on ? "true" : "false");
-          }
-        }
-        qrImg.src = chosen.src;
-        qrImg.alt = chosen.alt;
-        qrHint.textContent = chosen.hint;
-      };
-
-      for (const m of modes) {
-        const btn = el("button", {
-          type: "button",
-          class: "mzt-btn mzt-support-seg-btn",
-          role: "radio",
-          dataset: { mode: m.id },
-          text: m.label,
-          on: { click: () => selectMode(m.id) },
-        });
-        modeButtons.set(m.id, btn);
-        seg.appendChild(btn);
-      }
-
-      qrCard.append(seg, qrFrame, qrHint);
-      selectMode(supportQrTab || "wechat");
-      return qrCard;
+    // 2) 三等分 Grid 分段切换器 + 统一中央舞台（微信赞赏 / 支付宝 / Ko-fi）
+    const wechatTab = {
+      id: "wechat",
+      kind: "qr",
+      label: L("support.tabWechat", "微信赞赏", "WeChat"),
+      hint: L("support.wechatHint", "打开微信扫一扫赞赏", "Scan with WeChat to tip"),
+      alt: L("support.qrAltWechat", "微信赞赏码", "WeChat reward QR code"),
+      src: WECHAT_QR_DATA_URL,
     };
 
-    // 3) 海外 Ko-fi 支持卡片（纯外链，零后台请求）
-    const buildKofiCard = () =>
+    const alipayTab = {
+      id: "alipay",
+      kind: "qr",
+      label: L("support.tabAlipay", "支付宝", "Alipay"),
+      hint: L("support.alipayHint", "打开支付宝扫一扫支持", "Scan with Alipay to tip"),
+      alt: L("support.qrAltAlipay", "支付宝收款码", "Alipay QR code"),
+      src: ALIPAY_QR_DATA_URL,
+    };
+
+    const kofiTab = {
+      id: "kofi",
+      kind: "kofi",
+      label: L("support.tabKofi", "Ko-fi", "Ko-fi"),
+    };
+
+    const tabs = zh ? [wechatTab, alipayTab, kofiTab] : [kofiTab, wechatTab, alipayTab];
+
+    const seg = el("div", {
+      class: "mzt-support-seg",
+      role: "tablist",
+      aria: { label: L("support.sponsorGroup", "请作者喝杯咖啡", "Buy me a coffee") },
+    });
+
+    const qrImg = el("img", {
+      class: "mzt-support-qr-img",
+      attrs: {
+        width: "168",
+        height: "168",
+        decoding: "async",
+      },
+    });
+
+    // 无论深浅主题始终保持纯白圆角扫码框，确保手机扫码秒识别
+    const qrFrame = el("div", { class: "mzt-support-qr-frame" }, qrImg);
+    const qrHint = el("p", { class: "mzt-support-qr-hint mzt-muted" });
+    const qrWrap = el("div", { class: "mzt-support-qr-wrap", role: "tabpanel" }, qrFrame, qrHint);
+
+    // Ko-fi 中央舞台卡片（纯外链，零后台请求，高度与扫码区协调一致）
+    const kofiPanel = el(
+      "div",
+      { class: "mzt-support-kofi-panel", role: "tabpanel", hidden: true },
+      el("div", { class: "mzt-support-kofi-icon" }, makeDialogSvg("coffee", 20)),
+      el(
+        "div",
+        { class: "mzt-support-kofi-copy" },
+        el("div", {
+          class: "mzt-support-kofi-title",
+          text: L("support.kofiTitle", "在 Ko-fi 上请喝咖啡", "Support on Ko-fi"),
+        }),
+        el("p", {
+          class: "mzt-support-kofi-desc mzt-muted",
+          text: L(
+            "support.kofiDesc",
+            "支持 PayPal 与国际银行卡，零平台抽成",
+            "Supports PayPal & international cards · 0% platform fee"
+          ),
+        })
+      ),
       el(
         "a",
         {
-          class: "mzt-support-kofi-card",
+          class: "mzt-btn mzt-primary mzt-support-kofi-btn",
           href: KOFI_URL,
           target: "_blank",
           rel: "noopener noreferrer",
-          style: {
-            display: "flex",
-            alignItems: "center",
-            gap: "10px",
-            padding: "10px 12px",
-            border: "1px solid var(--mzt-border)",
-            borderRadius: "var(--mzt-radius)",
-            background: "var(--mzt-panel)",
-            color: "var(--mzt-strong)",
-            textDecoration: "none",
+        },
+        el("span", {
+          text: L("support.kofiCta", "前往 Ko-fi 支持 ↗", "Support on Ko-fi ↗"),
+        })
+      )
+    );
+
+    // 预填微信二维码，确保图片节点始终有效且切回零闪烁
+    qrImg.src = wechatTab.src;
+    qrImg.alt = wechatTab.alt;
+    qrHint.textContent = wechatTab.hint;
+
+    const tabButtons = new Map();
+    const selectTab = (tabId, remember = false) => {
+      const chosen = tabs.find((t) => t.id === tabId) || tabs[0];
+      if (remember) {
+        supportQrTab = chosen.id;
+      }
+      for (const t of tabs) {
+        const on = t.id === chosen.id;
+        const btn = tabButtons.get(t.id);
+        if (btn) {
+          btn.classList.toggle("is-active", on);
+          btn.classList.toggle("is-on", on);
+          btn.setAttribute("aria-selected", on ? "true" : "false");
+          btn.tabIndex = on ? 0 : -1;
+        }
+      }
+      if (chosen.kind === "qr") {
+        qrImg.src = chosen.src;
+        qrImg.alt = chosen.alt;
+        qrHint.textContent = chosen.hint;
+        qrWrap.hidden = false;
+        kofiPanel.hidden = true;
+      } else {
+        qrWrap.hidden = true;
+        kofiPanel.hidden = false;
+      }
+    };
+
+    for (const tab of tabs) {
+      const btn = el("button", {
+        type: "button",
+        class: "mzt-support-seg-btn",
+        role: "tab",
+        dataset: { mode: tab.id },
+        text: tab.label,
+        on: {
+          click: () => selectTab(tab.id, true),
+          keydown: (ev) => {
+            if (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight") return;
+            ev.preventDefault();
+            const idx = tabs.findIndex((t) => t.id === tab.id);
+            const nextIdx =
+              ev.key === "ArrowRight"
+                ? (idx + 1) % tabs.length
+                : (idx - 1 + tabs.length) % tabs.length;
+            const nextTab = tabs[nextIdx];
+            selectTab(nextTab.id, true);
+            tabButtons.get(nextTab.id)?.focus?.();
           },
         },
-        el(
-          "span",
-          {
-            class: "mzt-support-kofi-icon",
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              width: "30px",
-              height: "30px",
-              borderRadius: "var(--mzt-radius-sm)",
-              background: "var(--mzt-accent-soft)",
-              color: "var(--mzt-accent)",
-              flexShrink: "0",
-            },
-          },
-          makeDialogSvg("coffee", 15)
-        ),
-        el(
-          "span",
-          {
-            class: "mzt-grow",
-            style: { display: "flex", flexDirection: "column", gap: "2px" },
-          },
-          el("span", {
-            style: { fontSize: "12.5px", fontWeight: "600", color: "var(--mzt-strong)" },
-            text: L("support.kofiTitle", "在 Ko-fi 上请喝咖啡", "Support on Ko-fi"),
-          }),
-          el("span", {
-            class: "mzt-muted",
-            style: { fontSize: "11.5px", lineHeight: "1.4" },
-            text: L(
-              "support.kofiDesc",
-              "支持 PayPal 与国际银行卡，零平台抽成",
-              "Supports PayPal & international cards · 0% platform fee"
-            ),
-          })
-        ),
-        el(
-          "span",
-          {
-            class: "mzt-btn mzt-ghost",
-            style: { flexShrink: "0", pointerEvents: "none" },
-          },
-          el("span", { text: L("support.kofiAction", "前往 Ko-fi", "Open Ko-fi") }),
-          makeDialogSvg("external", 12)
-        )
-      );
-
-    // 4) 次要渠道折叠区 <details class="mzt-support-alt-details">
-    const buildAltDetails = (summaryText, contentNode) =>
-      el(
-        "details",
-        {
-          class: "mzt-support-alt-details",
-          style: { marginTop: "2px" },
-        },
-        el("summary", {
-          class: "mzt-support-alt-summary mzt-muted",
-          style: { cursor: "pointer", fontSize: "12px", userSelect: "none", padding: "4px 2px" },
-          text: summaryText,
-        }),
-        el("div", { class: "mzt-support-alt-body", style: { paddingTop: "8px" } }, contentNode)
-      );
-
-    // 中文环境优先微信/支付宝并折叠 Ko-fi；英文环境反向优先 Ko-fi 并折叠微信/支付宝
-    const sponsorSec = el("div", {
-      class: "mzt-support-section",
-      style: { display: "flex", flexDirection: "column", gap: "8px" },
-    });
-
-    if (zh) {
-      sponsorSec.append(
-        buildDomesticQrCard(),
-        buildAltDetails(
-          L(
-            "support.altOverseas",
-            "身在海外？通过 Ko-fi（PayPal / 银行卡）支持",
-            "Outside China? Support via Ko-fi (PayPal / Card)"
-          ),
-          buildKofiCard()
-        )
-      );
-    } else {
-      sponsorSec.append(
-        buildKofiCard(),
-        buildAltDetails(
-          L("support.altChina", "使用微信或支付宝赞赏", "Using WeChat Pay or Alipay?"),
-          buildDomesticQrCard()
-        )
-      );
+      });
+      tabButtons.set(tab.id, btn);
+      seg.appendChild(btn);
     }
 
-    // 5) 底部：信任制致谢按钮 + GitHub 仓库与邮件反馈链接（绝不弹窗催促）
+    const stageBody = el("div", { class: "mzt-support-stage-body" }, qrWrap, kofiPanel);
+    const stageCard = el("div", { class: "mzt-support-stage" }, seg, stageBody);
+
+    const initialTab =
+      supportQrTab && tabs.some((t) => t.id === supportQrTab) ? supportQrTab : tabs[0].id;
+    selectTab(initialTab, false);
+
+    // 3) 底部清爽平衡单行：左侧紧凑型胶囊按钮「♡ 我已支持」+ 右侧低调外链「GitHub · 邮件反馈」
     const thanksLabelEl = el("span");
     const thanksBtn = el(
       "button",
       {
         type: "button",
-        class: "mzt-btn mzt-ghost mzt-support-thanks-btn",
-        style: { width: "100%", padding: "6px 10px" },
+        class: "mzt-support-thanks-btn",
+        aria: { pressed: "false" },
       },
       makeDialogSvg("heart", 13),
       thanksLabelEl
@@ -2647,11 +2537,11 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     const syncSupporterUi = (supported) => {
       const on = Boolean(supported);
       cachedSupporter = on;
-      thankedBadge.hidden = !on;
       thanksBtn.classList.toggle("is-supported", on);
       thanksBtn.classList.toggle("is-active", on);
+      thanksBtn.setAttribute("aria-pressed", on ? "true" : "false");
       thanksLabelEl.textContent = on
-        ? L("support.alreadyDone", "感谢你的支持 ❤️", "Thanks for your support ❤️")
+        ? L("support.supportedDone", "感谢支持", "Thank you")
         : L("support.alreadyBtn", "我已支持", "I've supported");
     };
 
@@ -2677,75 +2567,50 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
       notify(
         ctx,
         L(
-          "support.thanksNotice",
-          "感谢你的支持 ❤️ 祝阅读与笔记愉快",
-          "Thank you for supporting InkTrans ❤️ Happy reading & note-taking"
+          "support.thanksToast",
+          "感谢你的支持，祝阅读与笔记愉快",
+          "Thank you for supporting InkTrans!"
         ),
         "success",
-        3200
+        3000
       );
     });
 
     const repoLink = el(
       "a",
       {
-        class: "mzt-btn mzt-support-link",
+        class: "mzt-support-link",
         href: REPO_URL,
         target: "_blank",
         rel: "noopener noreferrer",
-        title: REPO_URL,
-        style: { textDecoration: "none" },
+        title: L("support.githubTitle", "GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)"),
       },
-      makeDialogSvg("star", 12),
-      el("span", { text: L("support.github", "GitHub 仓库（Star / 反馈 Issue）", "GitHub (Star / Issues)") })
+      makeDialogSvg("github", 12),
+      el("span", { text: L("support.githubShort", "GitHub", "GitHub") })
     );
 
     const emailLink = el(
       "a",
       {
-        class: "mzt-btn mzt-support-link",
+        class: "mzt-support-link",
         href: `mailto:${FEEDBACK_EMAIL}`,
         title: FEEDBACK_EMAIL,
-        style: { textDecoration: "none" },
       },
       makeDialogSvg("mail", 12),
-      el("span", { text: L("support.email", "邮件反馈", "Email feedback") })
+      el("span", { text: L("support.emailShort", "邮件反馈", "Email") })
     );
 
     const linksRow = el(
       "div",
-      {
-        class: "mzt-support-links mzt-row mzt-row-wrap",
-        style: { justifyContent: "center", gap: "8px" },
-      },
+      { class: "mzt-support-links" },
       repoLink,
+      el("span", { class: "mzt-support-links-sep", aria: { hidden: "true" }, text: "·" }),
       emailLink
     );
 
-    const supportFooter = el(
-      "div",
-      {
-        class: "mzt-support-footer",
-        style: { display: "flex", flexDirection: "column", gap: "8px", paddingTop: "2px" },
-      },
-      thanksBtn,
-      linksRow
-    );
-
-    dlg.body.append(heroSec, sponsorSec, supportFooter);
-    dlg.foot.append(
-      el("span", {
-        class: "mzt-muted mzt-grow",
-        style: { fontSize: "11px" },
-        text: L("support.localNote", "纯本地运行 · 零广告 · 永久免费开源", "Local-only · Ad-free · Free & open-source"),
-      }),
-      el("button", {
-        type: "button",
-        class: "mzt-btn",
-        text: L("btn.close", "关闭", "Close"),
-        on: { click: () => dlg.close() },
-      })
-    );
+    dlg.body.append(heroSec, stageCard);
+    dlg.foot.classList.add("mzt-support-bottom");
+    dlg.foot.append(thanksBtn, linksRow);
 
     return dlg;
   };

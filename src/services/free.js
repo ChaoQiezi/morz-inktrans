@@ -7,6 +7,10 @@ import * as coreText from "../core/text.js";
 
 const MODULE_CACHE = new Map();
 
+// Morz 桌面端 Rust reqwest 默认不带 User-Agent，部分免费网页接口（如微软 Edge 翻译）对空 UA 返回 HTTP 400
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+
 const DEFAULT_CNKI_REGEX = "(查看名企职位.+?https://dict\\.cnki\\.net[a-zA-Z./]+\\.html?)";
 const CNKI_AES_KEY = "4e87183cfd3a45fe";
 const CNKI_TOKEN_TTL_MS = 300_000;
@@ -95,10 +99,20 @@ function makeHttpError(status, body, fallback) {
   return err;
 }
 
+function withBrowserHeaders(headers) {
+  const merged = headers && typeof headers === "object" ? { ...headers } : {};
+  const hasUa = Object.keys(merged).some((k) => k.toLowerCase() === "user-agent");
+  if (!hasUa) {
+    merged["User-Agent"] = BROWSER_USER_AGENT;
+  }
+  return merged;
+}
+
 async function fetchJson(http, url, opts = {}) {
+  const reqOpts = { ...opts, headers: withBrowserHeaders(opts.headers) };
   const res = typeof http.requestJson === "function"
-    ? await http.requestJson(url, opts)
-    : await http.request(url, opts);
+    ? await http.requestJson(url, reqOpts)
+    : await http.request(url, reqOpts);
   if (res.ok === false || (typeof res.status === "number" && (res.status < 200 || res.status >= 300))) {
     throw makeHttpError(res.status, res.body);
   }
@@ -111,7 +125,8 @@ async function fetchJson(http, url, opts = {}) {
 }
 
 async function fetchText(http, url, opts = {}) {
-  const res = await http.request(url, opts);
+  const reqOpts = { ...opts, headers: withBrowserHeaders(opts.headers) };
+  const res = await http.request(url, reqOpts);
   if (res.ok === false || (typeof res.status === "number" && (res.status < 200 || res.status >= 300))) {
     throw makeHttpError(res.status, res.body);
   }
@@ -228,7 +243,10 @@ async function bingTranslateBatch(http, batch, from, to, signal) {
     `&to=${encodeURIComponent(to)}&isEnterpriseClient=false`;
   const { data } = await fetchJson(http, url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "User-Agent": BROWSER_USER_AGENT,
+    },
     body: JSON.stringify(batch),
     signal,
   });
@@ -402,7 +420,11 @@ function createGoogleTranslator(defaultBase, endpointKey) {
         `q=${encodeURIComponent(chunk)}`,
       ].join("&");
       const url = `${baseUrl}/translate_a/single?${params}`;
-      const { data } = await fetchJson(http, url, { method: "GET", signal: req.signal });
+      const { data } = await fetchJson(http, url, {
+        method: "GET",
+        headers: { "User-Agent": BROWSER_USER_AGENT },
+        signal: req.signal,
+      });
       const parsed = parseGoogleSingleResponse(data);
       out.push(parsed.text);
       if (!detectedFrom && parsed.detectedFrom) detectedFrom = parsed.detectedFrom;
@@ -460,7 +482,10 @@ async function translateHuoshanWeb(req, env) {
       try {
         const { data } = await fetchJson(http, endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": BROWSER_USER_AGENT,
+          },
           body: JSON.stringify({
             source_language: from,
             target_language: to,
@@ -531,7 +556,10 @@ async function translateYoudaoFree(req, env) {
     const body = new URLSearchParams({ from, to, q: chunk }).toString();
     const { data } = await fetchJson(http, "https://aidemo.youdao.com/trans", {
       method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "User-Agent": BROWSER_USER_AGENT,
+      },
       body,
       signal: req.signal,
     });
@@ -565,6 +593,7 @@ async function getCnkiToken(http, cacheMap, signal, forceRefresh = false) {
   }
   const { data } = await fetchJson(http, "https://dict.cnki.net/fyzs-front-api/getToken", {
     method: "GET",
+    headers: { "User-Agent": BROWSER_USER_AGENT },
     signal,
   });
   const token = typeof data?.data === "string" ? data.data : (typeof data?.token === "string" ? data.token : "");
@@ -602,6 +631,7 @@ async function translateCnki(req, env) {
         headers: {
           "Content-Type": "application/json",
           Token: token,
+          "User-Agent": BROWSER_USER_AGENT,
         },
         body: JSON.stringify({ words: encrypted, translateType: null }),
         signal: req.signal,
@@ -673,7 +703,10 @@ async function translateIciba(req, env) {
       try {
         const { data } = await fetchJson(http, url, {
           method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          headers: {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": BROWSER_USER_AGENT,
+          },
           body,
           signal: req.signal,
         });
@@ -744,7 +777,10 @@ async function getHaiciAppId(http, cacheMap, signal, forceRefresh = false) {
   }
   const { body } = await fetchText(http, "https://capi.dict.cn/fanyi.php", {
     method: "GET",
-    headers: { Referer: "https://fanyi.dict.cn/" },
+    headers: {
+      Referer: "https://fanyi.dict.cn/",
+      "User-Agent": BROWSER_USER_AGENT,
+    },
     signal,
   });
   const appId = extractHaiciAppId(body);
@@ -784,7 +820,11 @@ async function translateHaici(req, env) {
         `&texts=${encodeURIComponent(JSON.stringify([chunk]))}` +
         `&from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
       try {
-        const res = await fetchText(http, url, { method: "GET", signal: req.signal });
+        const res = await fetchText(http, url, {
+          method: "GET",
+          headers: { "User-Agent": BROWSER_USER_AGENT },
+          signal: req.signal,
+        });
         const clean = res.body.replace(/^\uFEFF/, "").trim();
         data = JSON.parse(clean);
         if (typeof data === "string" && /appId|expired|invalid/i.test(data) && attempt === 0) {
@@ -874,7 +914,11 @@ async function translateMyMemory(req, env) {
     if (email) params.set("de", email);
 
     const url = `https://api.mymemory.translated.net/get?${params.toString()}`;
-    const { data } = await fetchJson(http, url, { method: "GET", signal: req.signal });
+    const { data } = await fetchJson(http, url, {
+      method: "GET",
+      headers: { "User-Agent": BROWSER_USER_AGENT },
+      signal: req.signal,
+    });
 
     if (String(data?.responseStatus) !== "200") {
       const msg = data?.responseDetails || data?.responseData?.translatedText || `MyMemory error ${data?.responseStatus}`;
@@ -937,6 +981,7 @@ async function translateTencentTransmart(req, env) {
       headers: {
         "Content-Type": "application/json",
         Referer: "https://transmart.qq.com/zh-CN/index",
+        "User-Agent": BROWSER_USER_AGENT,
       },
       body: JSON.stringify(payload),
       signal: req.signal,
@@ -1012,7 +1057,10 @@ async function translateDeeplx(req, env) {
     const url = `${baseEndpoint}${sep}client=chrome-extension,1.28.0&method=LMT_handle_texts`;
     const { data } = await fetchJson(http, url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": BROWSER_USER_AGENT,
+      },
       body: bodyStr,
       signal: req.signal,
     });

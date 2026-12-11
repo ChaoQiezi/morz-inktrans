@@ -8,6 +8,28 @@ import { isPermissionDeniedError } from "../core/http.js";
 const SELECTION_DEBOUNCE_MS = 220;
 const POINTER_RELEASE_DEDUP_MS = 35;
 
+// 键盘分类表：用于区分编辑器内写作/光标移动与纯修饰键/翻页阅读上下文
+const MODIFIER_ONLY_KEYS = new Set([
+  "Control",
+  "Meta",
+  "Alt",
+  "Shift",
+  "CapsLock",
+  "NumLock",
+  "ScrollLock",
+  "AltGraph",
+  "Fn",
+  "FnLock",
+  "Super",
+  "Hyper",
+  "OS",
+  "ContextMenu",
+  "Dead",
+]);
+const SCROLL_NAV_KEYS = new Set(["PageUp", "PageDown"]);
+const CARET_CLEAR_KEYS = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
+const DIRECT_EDIT_KEYS = new Set(["Backspace", "Delete", "Enter", "Tab", "Process"]);
+
 function safeCall(fn, fallback = undefined) {
   try {
     return fn();
@@ -178,8 +200,12 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
   // 状态追踪
   let readingModeState = false;
   let pointerDown = false;
+  let pluginUiPointerDown = false;
   let pendingPointerSelection = false;
   let lastReleaseTs = 0;
+  let lastOutsidePointerTs = 0;
+  let lastPluginUiPointerTs = 0;
+  let lastEditorKeyClearTs = 0;
   let lastPointerPos = null;
   let ctrlHeld = false;
   let concatLatched = false;
@@ -190,6 +216,10 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
   let statusHandle = null;
   let activeDocTranslateAbort = null;
   let visibleViewsCache = [];
+  let isSelfEditingDoc = false;
+  let selfEditSuppressUntil = 0;
+  let lastKnownDocPath = "";
+  let lastKnownViewKey = "";
 
   const isZh = () => {
     if (typeof i18n?.isZh === "function") return Boolean(i18n.isZh());
@@ -666,13 +696,38 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     }
   };
 
-  const onSelectionCleared = () => {
+  const onSelectionCleared = ({ closePopup = false } = {}) => {
     cancelPendingDebounce();
     pendingView = null;
     pendingPointerSelection = false;
     lastAutoSelectionKey = "";
     concatLatched = false;
-    hideUnpinnedPopup();
+    if (closePopup) {
+      hideUnpinnedPopup();
+    }
+  };
+
+  const isInteractingWithPopup = () => {
+    if (pluginUiPointerDown) return true;
+    if (Date.now() - lastPluginUiPointerTs < 400) return true;
+    if (safeCall(() => ui?.popup?.isInteracting?.(), false)) return true;
+    const activeEl = typeof globalThis.document !== "undefined" ? globalThis.document.activeElement : null;
+    if (isPluginUiNode(activeEl)) return true;
+    return false;
+  };
+
+  const hasExplicitClearTx = (update) => {
+    const txs = update?.transactions;
+    if (!Array.isArray(txs) || txs.length === 0) return false;
+    return txs.some((tx) => {
+      if (!tx || typeof tx.isUserEvent !== "function") return false;
+      return Boolean(
+        tx.isUserEvent("select.pointer") ||
+          tx.isUserEvent("select.keyboard") ||
+          tx.isUserEvent("input") ||
+          tx.isUserEvent("delete")
+      );
+    });
   };
 
   const isViewActiveForSelection = (view) => {
@@ -708,7 +763,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     const sel = fromDom ? getSelectedTextAndRange(null) : getSelectedTextAndRange(view);
     const cleaned = normalizeText(sel.text, { splitChar: rt?.settings?.splitChar });
     if (!cleaned) {
-      onSelectionCleared();
+      onSelectionCleared({ closePopup: false });
       return;
     }
 
@@ -897,6 +952,8 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       return false;
     }
 
+    isSelfEditingDoc = true;
+    selfEditSuppressUntil = Date.now() + 250;
     try {
       if (formatted.replaceRange) {
         ctx.active.replaceRange(range.from, range.to, formatted.text);
@@ -915,6 +972,8 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
         "error"
       );
       return false;
+    } finally {
+      isSelfEditingDoc = false;
     }
   };
 
@@ -1637,40 +1696,61 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     );
     addDisposer(unsubViewMode);
 
-    // 2. 监听主区域视图切换（切到 PDF/附件或其它视图时取消待触发防抖并隐藏未 Pin 弹窗）
+    // 2. 监听主区域视图切换（切到 PDF/附件或其它非编辑器视图标签页时取消防抖并隐藏未 Pin 弹窗）
+    lastKnownViewKey = (() => {
+      const active = safeCall(() => ctx?.views?.active?.(), null);
+      return active ? `${active.kind || ""}:${active.id || ""}` : "";
+    })();
     const unsubViewsActive = safeCall(
       () =>
-        ctx?.views?.onChange?.(() => {
+        ctx?.views?.onChange?.((info) => {
           if (disposed) return;
-          if (isAttachmentView()) {
-            onSelectionCleared();
+          const active =
+            info && typeof info === "object" ? info : safeCall(() => ctx?.views?.active?.(), null);
+          const nextKey = active ? `${active.kind || ""}:${active.id || ""}` : "";
+          const changed = nextKey !== lastKnownViewKey;
+          lastKnownViewKey = nextKey;
+          if (isAttachmentView() || active?.kind === "attachment") {
+            onSelectionCleared({ closePopup: true });
+          } else if (changed && active?.kind && active.kind !== "editor") {
+            onSelectionCleared({ closePopup: true });
           }
         }),
       null
     );
     addDisposer(unsubViewsActive);
 
-    // 3. 切文档：立即取消防抖、清状态并关闭未 Pin 弹窗
+    // 3. 切文档/标签页：仅当路径真实变化时取消防抖、清状态并关闭未 Pin 弹窗
+    lastKnownDocPath = safeCall(() => ctx?.active?.path?.(), "") || "";
     const unsubPath = safeCall(
       () =>
-        ctx?.active?.onPathChange?.(() => {
+        ctx?.active?.onPathChange?.((nextPath) => {
           if (disposed) return;
-          onSelectionCleared();
+          const resolvedPath =
+            typeof nextPath === "string"
+              ? nextPath
+              : safeCall(() => ctx?.active?.path?.(), "") || "";
+          if (resolvedPath === lastKnownDocPath) return;
+          lastKnownDocPath = resolvedPath;
+          onSelectionCleared({ closePopup: true });
         }),
       null
     );
     addDisposer(unsubPath);
 
-    // 4. 编辑器滚动：立即隐藏未 Pin 弹窗防止悬浮漂移
-    const unsubScroll = safeCall(
+    // 4. 文档内容变更（打字 / 粘贴 / 撤销等）：说明用户切回写作状态，自动关闭未 Pin 弹窗
+    // 注意：滚动页面看上下文绝不关闭弹窗（不订阅 ctx.active.onScroll 隐藏弹窗）！
+    // Morz SDK 约定：声明 2 个显式形参 (text, change) 走逐事务即时回调（禁止默认参数）
+    const unsubDocChange = safeCall(
       () =>
-        ctx?.active?.onScroll?.(() => {
+        ctx?.active?.onChange?.((_text, _change) => {
           if (disposed) return;
-          hideUnpinnedPopup();
+          if (isSelfEditingDoc || Date.now() < selfEditSuppressUntil) return;
+          onSelectionCleared({ closePopup: true });
         }),
       null
     );
-    addDisposer(unsubScroll);
+    addDisposer(unsubDocChange);
 
     // 5. 多分屏视图变更监听
     const unsubMultiViews = safeCall(
@@ -1722,8 +1802,21 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
 
                 const main = update.state?.selection?.main;
                 if (!main || main.empty || main.from === main.to) {
-                  // 选区折叠/清空：立即取消防抖并隐藏未 Pin 弹窗，零滞留
-                  onSelectionCleared();
+                  // 选区因滚动或点击弹窗导致失焦变空时绝不盲目关闭已展示的弹窗；
+                  // 仅在非弹窗交互、非滚动/失焦且存在明确鼠标/键盘取消选区动作时关闭未 Pin 弹窗
+                  const now = Date.now();
+                  const explicitMouseOrKey =
+                    pointerDown ||
+                    now - lastOutsidePointerTs < 350 ||
+                    now - lastEditorKeyClearTs < 350 ||
+                    hasExplicitClearTx(update);
+                  const shouldClose =
+                    !isInteractingWithPopup() &&
+                    !update.viewportChanged &&
+                    !update.focusChanged &&
+                    view?.hasFocus !== false &&
+                    explicitMouseOrKey;
+                  onSelectionCleared({ closePopup: shouldClose });
                   return;
                 }
 
@@ -1763,16 +1856,34 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       cmExtensionInstalled = false;
     }
 
-    // 7. 全局指针与键盘事件（松手触发、Ctrl/⌘ 锁存防卡键、阅读模式 DOM 兜底、可配快捷键）
+    // 7. 全局指针与键盘事件（松手触发、Ctrl/⌘ 锁存防卡键、写作感知自动收起、阅读模式 DOM 兜底、可配快捷键）
     const win = typeof globalThis.window !== "undefined" ? globalThis.window : null;
     const doc = typeof globalThis.document !== "undefined" ? globalThis.document : null;
+
+    const isEditorContentFocus = (target) => {
+      const elNode = target && target.nodeType === 1 ? target : target?.parentElement || null;
+      if (elNode && typeof elNode.closest === "function" && elNode.closest(".cm-content")) {
+        return true;
+      }
+      const activeEl = doc?.activeElement;
+      if (activeEl && typeof activeEl.closest === "function" && activeEl.closest(".cm-content")) {
+        return true;
+      }
+      return false;
+    };
 
     const handlePointerDown = (e) => {
       if (disposed) return;
       if (e.button !== undefined && e.button !== 0) return;
-      if (isPluginUiNode(e.target)) return;
+      if (isPluginUiNode(e.target)) {
+        pluginUiPointerDown = true;
+        lastPluginUiPointerTs = Date.now();
+        return;
+      }
 
+      pluginUiPointerDown = false;
       pointerDown = true;
+      lastOutsidePointerTs = Date.now();
       pendingPointerSelection = false;
       cancelPendingDebounce();
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
@@ -1787,6 +1898,12 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     const handlePointerUp = (e, isMouseFallback = false) => {
       if (disposed) return;
       const now = Date.now();
+      if (pluginUiPointerDown || isPluginUiNode(e.target)) {
+        pluginUiPointerDown = false;
+        lastPluginUiPointerTs = now;
+        pendingPointerSelection = false;
+        return;
+      }
       if (isMouseFallback && !pointerDown && now - lastReleaseTs < POINTER_RELEASE_DEDUP_MS) {
         return;
       }
@@ -1796,10 +1913,6 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
 
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
         lastPointerPos = { x: e.clientX, y: e.clientY };
-      }
-      if (isPluginUiNode(e.target)) {
-        pendingPointerSelection = false;
-        return;
       }
       if (isAttachmentView()) {
         pendingPointerSelection = false;
@@ -1817,7 +1930,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
         const targetView = pendingView || getFocusedViewEntry()?.view || null;
         const main = targetView?.state?.selection?.main;
         if (main && (main.empty || main.from === main.to)) {
-          onSelectionCleared();
+          onSelectionCleared({ closePopup: !isInteractingWithPopup() });
           return;
         }
         scheduleAutoSelection(targetView, { concatOverride: modifierAtUp });
@@ -1837,7 +1950,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
           // 点击空白取消选区时立即隐藏未 Pin 弹窗
           const sel = getSelectedTextAndRange();
           if (!sel.text) {
-            onSelectionCleared();
+            onSelectionCleared({ closePopup: !isInteractingWithPopup() });
           }
         }
       }
@@ -1849,6 +1962,29 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
         ctrlHeld = true;
       }
       handleConfiguredHotkeys(e);
+      if (e.defaultPrevented) return;
+
+      // 当焦点位于编辑器 .cm-content 内且按下非修饰键（无 Ctrl/Meta/Alt 组合）时感知切回写作或取消选区
+      if (!isReadingMode() && !isPluginUiNode(e.target) && isEditorContentFocus(e.target)) {
+        const key = String(e.key || "");
+        const hasComboMod = Boolean(e.ctrlKey || e.metaKey || e.altKey);
+        if (key === "Escape") return;
+        if (hasComboMod || MODIFIER_ONLY_KEYS.has(key)) return;
+        if (/^F([1-9]|1[0-2])$/.test(key)) return;
+        if (SCROLL_NAV_KEYS.has(key)) return;
+
+        if (CARET_CLEAR_KEYS.has(key)) {
+          if (!e.shiftKey) {
+            lastEditorKeyClearTs = Date.now();
+          }
+          return;
+        }
+
+        if (e.isComposing || key.length === 1 || DIRECT_EDIT_KEYS.has(key)) {
+          lastEditorKeyClearTs = Date.now();
+          onSelectionCleared({ closePopup: true });
+        }
+      }
     };
 
     const handleKeyUp = (e) => {
@@ -1868,6 +2004,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     const resetStuckModifiers = () => {
       ctrlHeld = false;
       pointerDown = false;
+      pluginUiPointerDown = false;
       pendingPointerSelection = false;
     };
 
@@ -1880,7 +2017,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     if (doc) {
       addDomListener(doc, "pointerdown", handlePointerDown, true);
       addDomListener(doc, "mousedown", (e) => {
-        if (!pointerDown) handlePointerDown(e);
+        if (!pointerDown && !pluginUiPointerDown) handlePointerDown(e);
       }, true);
       addDomListener(doc, "pointerup", (e) => handlePointerUp(e, false), true);
       addDomListener(doc, "mouseup", (e) => handlePointerUp(e, true), true);
@@ -2070,7 +2207,15 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     ctrlHeld = false;
     concatLatched = false;
     pointerDown = false;
+    pluginUiPointerDown = false;
     pendingPointerSelection = false;
+    lastOutsidePointerTs = 0;
+    lastPluginUiPointerTs = 0;
+    lastEditorKeyClearTs = 0;
+    isSelfEditingDoc = false;
+    selfEditSuppressUntil = 0;
+    lastKnownDocPath = "";
+    lastKnownViewKey = "";
     pendingView = null;
     lastAutoSelectionKey = "";
     visibleViewsCache = [];

@@ -1,20 +1,22 @@
 {
   "id": "morz-translate",
-  "name": "InkTrans",
+  "name": "墨译 InkTrans",
   "nameI18n": {
-    "zh": "墨译"
+    "zh": "墨译",
+    "en": "InkTrans"
   },
-  "version": "2.1.0",
-  "description": "InkTrans for Morz: distraction-free selection translation, 48 engines (Youdao Zhiyun, DeepL, Baidu, Tencent, OpenAI/Claude/Gemini & local LLMs), 9 dictionaries, multi-engine comparison & bilingual note translation.",
+  "version": "2.1.1",
+  "description": "Morz 划词翻译与多引擎对照插件：极简浮窗、48 个翻译与词典引擎（含 有道智云/百度/腾讯/阿里/DeepL/主流大模型）、公式保护与整篇双语翻译。",
   "descriptionI18n": {
-    "zh": "墨译（InkTrans）：Morz 划词即译插件，极简渐进弹窗、48 个翻译与词典引擎（含 有道智云/百度/腾讯/阿里/DeepL/主流大模型）、侧栏与多引擎对比、Markdown/公式保护与整篇双语翻译。"
+    "zh": "Morz 划词翻译与多引擎对照插件：极简浮窗、48 个翻译与词典引擎（含 有道智云/百度/腾讯/阿里/DeepL/主流大模型）、公式保护与整篇双语翻译。",
+    "en": "Selection translation and multi-engine comparison plugin for Morz with 48 engines, dictionaries, LaTeX/Markdown protection, and bilingual note translation."
   },
   "category": "editing",
   "icon": "icon.svg",
   "author": "ChaoQiezi",
   "repo": "ChaoQiezi/morz-inktrans",
   "homepage": "https://github.com/ChaoQiezi/morz-inktrans",
-  "changelog": "v2.1.0: 更名「墨译 InkTrans」并新增专属图标头像；划词弹窗极简三段式层层递进重构（隐藏低频引擎/原文抽屉、新增溢出渐隐提示、一键设置⚙️与⋯更多菜单）；新增微信/支付宝/Ko-fi 纯本地赞助卡片。",
+  "changelog": "v2.1.1: 修复多引擎页面顶栏按钮挤压折行、赞助浮卡被设置页遮挡及 Tab 错位、滚动页面时划词弹窗误关闭、桌面端必应翻译 HTTP 400；重构赞助页与 README。",
   "sdk": 1,
   "main": "main.js",
   "styles": "styles.css",
