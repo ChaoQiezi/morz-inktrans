@@ -1,4 +1,4 @@
-/* InkTrans (墨译) v2.1.1 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
+/* InkTrans (墨译) v2.2.0 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -2860,6 +2860,7 @@ __export(text_exports, {
   extractSingleWord: () => extractSingleWord,
   formatNoteInsertion: () => formatNoteInsertion,
   isSingleWord: () => isSingleWord,
+  mergePdfLineBreaks: () => mergePdfLineBreaks,
   normalizeText: () => normalizeText,
   parseMarkdownBlocks: () => parseMarkdownBlocks,
   protectMarkdown: () => protectMarkdown,
@@ -3583,6 +3584,73 @@ function parseMarkdownBlocks(content) {
   }
   return blocks;
 }
+var MD_STRUCTURAL_LINE_RE = /^[ \t]*(?:#{1,6}[ \t]|>[ \t]?|[-*+][ \t]|\d+[.)][ \t]|\||```|~~~|\$\$|(?:-{3,}|\*{3,}|_{3,})[ \t]*$)/;
+var SENTENCE_END_RE = /[.!?:;。！？：；…»”"'\])]\s*$/;
+var CJK_TAIL_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]$/;
+var CJK_HEAD_RE = /^[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+function mergePdfLineBreaks(str) {
+  if (typeof str !== "string" || !str.includes("\n")) return typeof str === "string" ? str : "";
+  const lines = str.replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inMath = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (inFence) {
+      out.push(line);
+      const closeM = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+      if (closeM && closeM[1][0] === fenceChar && closeM[1].length >= fenceLen) {
+        inFence = false;
+      }
+      continue;
+    }
+    const openFence = line.match(/^[ \t]*(`{3,}|~{3,})/);
+    if (openFence) {
+      inFence = true;
+      fenceChar = openFence[1][0];
+      fenceLen = openFence[1].length;
+      out.push(line);
+      continue;
+    }
+    if (/^[ \t]*\$\$[ \t]*$/.test(line)) {
+      inMath = !inMath;
+      out.push(line);
+      continue;
+    }
+    if (inMath) {
+      out.push(line);
+      continue;
+    }
+    if (!trimmed || MD_STRUCTURAL_LINE_RE.test(line)) {
+      out.push(line);
+      continue;
+    }
+    if (out.length === 0) {
+      out.push(line);
+      continue;
+    }
+    const prev = out[out.length - 1];
+    const prevTrim = prev.trimEnd();
+    if (!prevTrim || MD_STRUCTURAL_LINE_RE.test(prev)) {
+      out.push(line);
+      continue;
+    }
+    if (/[A-Za-z]{2,}-$/.test(prevTrim) && /^[a-z]/.test(trimmed)) {
+      out[out.length - 1] = prevTrim.slice(0, -1) + trimmed;
+      continue;
+    }
+    if (SENTENCE_END_RE.test(prevTrim)) {
+      out.push(line);
+      continue;
+    }
+    const joiner = CJK_TAIL_RE.test(prevTrim) && CJK_HEAD_RE.test(trimmed) ? "" : " ";
+    out[out.length - 1] = `${prevTrim}${joiner}${trimmed}`;
+  }
+  return out.join("\n");
+}
 
 // src/core/i18n.js
 var i18n_exports = {};
@@ -4247,6 +4315,20 @@ var DICT = {
     "暂不支持在 PDF/附件预览中直接划词，请复制文本到翻译面板",
     "Direct selection in PDF/attachment previews is unsupported; paste into the side panel"
   ],
+  "set.mergeLineBreaks": ["自动合并 PDF 句中硬换行", "Auto-join soft line breaks from PDFs"],
+  "set.mergeLineBreaksHelp": [
+    "自动合并从 PDF 复制英文时残留在句中的单个换行并修复断词连字符（保留段落空行、列表、标题与代码块）。",
+    "Joins stray single line breaks and fixes hyphenation from copied PDF text while preserving paragraphs, lists, headings, and code blocks."
+  ],
+  "set.secondTargetLanguage": ["第二目标语言（同语自动互译）", "Secondary target (auto-reverse)"],
+  "set.secondTargetLanguageHelp": [
+    "当源语言为自动检测且检测到原文与默认目标语言相同时（如默认译中文却选中了中文），自动改译为此语言。",
+    "When source is auto-detect and matches the target language, automatically translate into this secondary language instead."
+  ],
+  "lang.none": ["关闭（不自动切换）", "Off (do not auto-switch)"],
+  "btn.exportHistory": ["导出笔记", "Export"],
+  "btn.exportHistoryTip": ["将当前历史记录导出为 Markdown 笔记", "Export translation history as a Markdown note"],
+  "msg.historyExported": ["已导出 {count} 条记录至 {path}", "Exported {count} entries to {path}"],
   "err.noTestAction": ["测试功能尚未就绪", "Test handler is not available"],
   "err.cancelled": ["翻译已取消", "Translation cancelled"],
   "err.unknown": ["未知错误", "Unknown error"]
@@ -4851,8 +4933,14 @@ function createHttpClient(ctx, opts = {}) {
     }
   };
   const fetchAudioBytes = async (url, reqOpts = {}) => {
+    const headers = reqOpts.headers ? { ...reqOpts.headers } : {};
+    const hasUa = Object.keys(headers).some((k) => k.toLowerCase() === "user-agent");
+    if (!hasUa) {
+      headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+    }
     const res = await request(url, {
       ...reqOpts,
+      headers,
       method: "GET",
       responseType: "bytes"
     });
@@ -10423,8 +10511,18 @@ function makeHttpError4(status, body) {
   err.body = body;
   return err;
 }
+var BROWSER_USER_AGENT2 = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+function withDefaultUa(opts = {}) {
+  const headers = opts.headers ? { ...opts.headers } : {};
+  const hasUa = Object.keys(headers).some((k) => k.toLowerCase() === "user-agent");
+  if (!hasUa) {
+    headers["User-Agent"] = BROWSER_USER_AGENT2;
+  }
+  return { ...opts, headers };
+}
 async function fetchJson4(http, url, opts = {}) {
-  const res = typeof http.requestJson === "function" ? await http.requestJson(url, opts) : await http.request(url, opts);
+  const merged = withDefaultUa(opts);
+  const res = typeof http.requestJson === "function" ? await http.requestJson(url, merged) : await http.request(url, merged);
   if (res.ok === false || typeof res.status === "number" && (res.status < 200 || res.status >= 300)) {
     throw makeHttpError4(res.status, res.body);
   }
@@ -10436,7 +10534,7 @@ async function fetchJson4(http, url, opts = {}) {
   return { data, status: res.status, headers: res.headers || {}, body: res.body };
 }
 async function fetchHtml(http, url, opts = {}) {
-  const res = await http.request(url, opts);
+  const res = await http.request(url, withDefaultUa(opts));
   if (res.ok === false || typeof res.status === "number" && (res.status < 200 || res.status >= 300)) {
     throw makeHttpError4(res.status, res.body);
   }
@@ -11777,6 +11875,7 @@ var DEFAULT_SETTINGS = Object.freeze({
   noteInsertMode: "append",
   noteTemplate: "\n> {{result}}\n",
   protectMarkdown: true,
+  mergeLineBreaks: true,
   concatKey: true,
   attachDocContext: false,
   llmStream: true,
@@ -11785,6 +11884,7 @@ var DEFAULT_SETTINGS = Object.freeze({
   dictService: "youdaodict",
   sourceLanguage: "auto",
   targetLanguage: "zh-Hans",
+  secondTargetLanguage: "en",
   fallbackServices: ["huoshanweb", "googleapi", "mymemory"],
   disabledServices: [],
   hideUnconfiguredServices: true,
@@ -11967,6 +12067,7 @@ function computeContextualDefaults(ctx) {
     ...DEFAULT_SETTINGS,
     dictService: isDesktop ? "youdaodict" : "freedictionaryapi",
     targetLanguage: isZh ? "zh-Hans" : "en",
+    secondTargetLanguage: isZh ? "en" : "zh-Hans",
     disabledLanguages: isZh ? "zh,zh-CN,zh-Hans,中文" : "",
     fallbackServices: [...DEFAULT_SETTINGS.fallbackServices],
     disabledServices: [...DEFAULT_SETTINGS.disabledServices],
@@ -12101,6 +12202,7 @@ function normalizeSettings(raw, ctx) {
     "autoPlay",
     "enableNote",
     "protectMarkdown",
+    "mergeLineBreaks",
     "concatKey",
     "attachDocContext",
     "llmStream",
@@ -12132,6 +12234,13 @@ function normalizeSettings(raw, ctx) {
   out.sourceLanguage = safeNormalizeLang(out.sourceLanguage, "auto");
   const normTarget = safeNormalizeLang(out.targetLanguage, base.targetLanguage);
   out.targetLanguage = normTarget === "auto" ? base.targetLanguage : normTarget;
+  const rawSecond = String(src.secondTargetLanguage !== void 0 ? src.secondTargetLanguage : base.secondTargetLanguage ?? "").trim();
+  if (!rawSecond) {
+    out.secondTargetLanguage = "";
+  } else {
+    const normSecond = safeNormalizeLang(rawSecond, "");
+    out.secondTargetLanguage = normSecond === "auto" ? "" : normSecond;
+  }
   out.translateService = String(out.translateService || base.translateService).trim() || base.translateService;
   out.dictService = String(out.dictService || base.dictService).trim() || base.dictService;
   out.configService = String(out.configService || DEFAULT_SETTINGS.configService).trim() || DEFAULT_SETTINGS.configService;
@@ -12556,6 +12665,12 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
       help: L3("set.protectMarkdownHelp", "翻译前用占位符保护行内代码、$...$/$$...$$ 公式、链接 URL 与双链，译后精确还原。", "Preserves inline code, LaTeX math, links, and wikilinks during translation.")
     },
     {
+      key: "mergeLineBreaks",
+      label: L3("set.mergeLineBreaks", "自动合并 PDF 句中硬换行", "Auto-join soft line breaks from PDFs"),
+      type: "boolean",
+      help: L3("set.mergeLineBreaksHelp", "自动合并从 PDF 复制英文时残留在句中的单个换行并修复断词连字符（保留段落空行、列表、标题与代码块）。", "Joins stray single line breaks and fixes hyphenation from copied PDF text while preserving paragraphs, lists, headings, and code blocks.")
+    },
+    {
       key: "concatKey",
       label: L3("set.concatKey", "划词时按住 Ctrl/⌘ 临时拼接", "Hold Ctrl/⌘ while selecting to concatenate"),
       type: "boolean",
@@ -12974,6 +13089,16 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
       label: L3("set.targetLanguage", "默认目标语言", "Target language"),
       type: "select",
       options: dstLangOpts
+    },
+    {
+      key: "secondTargetLanguage",
+      label: L3("set.secondTargetLanguage", "第二目标语言（同语自动互译）", "Secondary target (auto-reverse)"),
+      type: "select",
+      options: [
+        ["", L3("lang.none", "关闭（不自动切换）", "Off (do not auto-switch)")],
+        ...dstLangOpts
+      ],
+      help: L3("set.secondTargetLanguageHelp", "当源语言为自动检测且检测到原文与默认目标语言相同时（如默认译中文却选中了中文），自动改译为此语言。", "When source is auto-detect and matches the target language, automatically translate into this secondary language instead.")
     },
     {
       key: "dictService",
@@ -13724,11 +13849,13 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     const opts = typeof optsOrText === "string" ? { ...legacyOpts || {}, text: optsOrText } : optsOrText || {};
     const cfg = opts.overrideSettings ? normalizeSettings({ ...settings, ...opts.overrideSettings }, ctx) : settings;
     const isBatch = Array.isArray(opts.texts) && opts.texts.length > 0;
-    const raw = normalizeText(opts.text ?? "", { splitChar: cfg.splitChar });
+    const rawNormalized = normalizeText(opts.text ?? "", { splitChar: cfg.splitChar });
+    const shouldMergeBreaks = !isBatch && (opts.mergeLineBreaks !== void 0 ? Boolean(opts.mergeLineBreaks) : Boolean(cfg.mergeLineBreaks));
+    const raw = shouldMergeBreaks && typeof mergePdfLineBreaks === "function" ? mergePdfLineBreaks(rawNormalized) : rawNormalized;
     const rawTexts = isBatch ? opts.texts.map((item) => normalizeText(item ?? "", { splitChar: cfg.splitChar })) : null;
     const from = opts.from ? normalizeLangCode(opts.from) : normalizeLangCode(cfg.sourceLanguage || "auto");
     const rawTo = opts.to ? normalizeLangCode(opts.to) : normalizeLangCode(cfg.targetLanguage || "zh-Hans");
-    const to = rawTo === "auto" ? cfg.targetLanguage || "zh-Hans" : rawTo;
+    let to = rawTo === "auto" ? cfg.targetLanguage || "zh-Hans" : rawTo;
     const primarySvcId = opts.service || cfg.translateService || DEFAULT_SETTINGS.translateService;
     if (!raw && (!rawTexts || rawTexts.every((t) => !t))) {
       return {
@@ -13766,6 +13893,16 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           fallbackUsed: false,
           fromCache: false
         };
+      }
+    }
+    if (from === "auto" && !opts.explicitTo && cfg.secondTargetLanguage) {
+      const probeText = raw || (rawTexts ? rawTexts.join(" ") : "");
+      const guessedSrc = guessLanguage(probeText);
+      const guessedPrimary = guessedSrc ? String(guessedSrc).split("-")[0].toLowerCase() : "";
+      const toPrimary = String(to || "").split("-")[0].toLowerCase();
+      const secondPrimary = String(cfg.secondTargetLanguage || "").split("-")[0].toLowerCase();
+      if (guessedPrimary && toPrimary && guessedPrimary === toPrimary && secondPrimary && secondPrimary !== toPrimary) {
+        to = cfg.secondTargetLanguage;
       }
     }
     if (opts.signal?.aborted) {
@@ -14485,6 +14622,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           task.dict = r.dict || null;
           task.service = r.service || task.requestedService;
           task.detectedFrom = r.detectedFrom || null;
+          if (r.to) task.to = r.to;
           task.fallbackUsed = Boolean(r.fallbackUsed);
           task.fromCache = Boolean(r.fromCache);
           task.mode = r.dict ? "dict" : "sentence";
@@ -18557,6 +18695,12 @@ function createPanelController({ ctx, rt, services, i18n, actions = {} } = {}) {
     );
     const historyChevronSlot = el("span", { class: "mzt-row", style: { gap: "0" } });
     const historyTitleEl = el("span", { text: L3("panel.historyTitle", "翻译历史", "History") });
+    const historyExportBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: L3("btn.exportHistory", "导出笔记", "Export"),
+      title: L3("btn.exportHistoryTip", "将当前历史记录导出为 Markdown 笔记", "Export translation history as a Markdown note")
+    });
     const historyClearBtn = el("button", {
       type: "button",
       class: "mzt-btn mzt-danger",
@@ -18566,7 +18710,7 @@ function createPanelController({ ctx, rt, services, i18n, actions = {} } = {}) {
       "div",
       { class: "mzt-history-head" },
       el("div", { class: "mzt-row", style: { gap: "4px" } }, historyChevronSlot, historyTitleEl),
-      historyClearBtn
+      el("div", { class: "mzt-row", style: { gap: "4px" } }, historyExportBtn, historyClearBtn)
     );
     const historySearch = el("input", {
       type: "search",
@@ -18677,6 +18821,7 @@ function createPanelController({ ctx, rt, services, i18n, actions = {} } = {}) {
       historyDrawer.classList.toggle("is-collapsed", !state.historyOpen);
       historyToggleBtn.classList.toggle("is-active", state.historyOpen);
       historyToggleBtn.setAttribute("aria-expanded", String(Boolean(state.historyOpen)));
+      historyExportBtn.disabled = count === 0;
       historyClearBtn.disabled = count === 0;
     };
     const renderHistoryList = (force = false) => {
@@ -19136,6 +19281,84 @@ ${editedText}
     historyHead.addEventListener("click", () => {
       state.historyOpen = !state.historyOpen;
       renderHistoryList(true);
+    });
+    historyExportBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const query = state.historyQuery.trim();
+      const list = query ? typeof rt?.searchHistory === "function" ? rt.searchHistory(query) : [] : Array.isArray(rt?.history) ? rt.history : [];
+      if (!list.length) {
+        notify(ctx, L3("msg.noHistory", "暂无翻译历史记录", "No translation history yet"), "info");
+        return;
+      }
+      const now = /* @__PURE__ */ new Date();
+      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const isZh2 = typeof i18n?.isZh === "function" ? i18n.isZh() : true;
+      const titleLine = isZh2 ? `# 墨译记录（${dateStr}）` : `# InkTrans History (${dateStr})`;
+      const lines = [titleLine, ""];
+      if (query) {
+        lines.push(isZh2 ? `> 筛选关键词：\`${query}\`` : `> Filter: \`${query}\``, "");
+      }
+      for (const item of list) {
+        const rawText = String(item.raw || "").trim();
+        const resText = String(item.result || "").trim();
+        const svcName = getServiceLabel(services, item.service, rt?.settings, i18n);
+        if (!rawText && !resText) continue;
+        if (item.mode === "dict" || !rawText.includes("\n") && rawText.length <= 40 && !/\s{1}.*\s/.test(rawText)) {
+          lines.push(`## ${rawText}`, "");
+          if (resText) lines.push(resText, "");
+          lines.push(`*${svcName}*`, "");
+        } else {
+          const quotedRaw = rawText.split("\n").map((l) => `> ${l}`).join("\n");
+          lines.push(quotedRaw, "", resText, "", `*${svcName}*`, "", "---", "");
+        }
+      }
+      const md = `${lines.join("\n").trim()}
+`;
+      const createFn = ctx?.vault?.create;
+      if (typeof createFn !== "function") {
+        await copyText(ctx, md, i18n);
+        return;
+      }
+      const existing = /* @__PURE__ */ new Set();
+      try {
+        const entries = await ctx?.vault?.list?.();
+        if (Array.isArray(entries)) {
+          for (const entry of entries) {
+            const p = typeof entry === "string" ? entry : entry?.path;
+            if (p) existing.add(String(p).replace(/^\/+/, ""));
+          }
+        }
+      } catch {
+      }
+      const baseName = isZh2 ? `墨译记录-${dateStr}` : `InkTrans-History-${dateStr}`;
+      let targetPath = `${baseName}.md`;
+      let seq = 2;
+      while (existing.has(targetPath)) {
+        targetPath = `${baseName}-${seq}.md`;
+        seq++;
+      }
+      historyExportBtn.disabled = true;
+      try {
+        await createFn(targetPath, md);
+        notify(
+          ctx,
+          L3("msg.historyExported", `已导出 ${list.length} 条记录至 ${targetPath}`, `Exported ${list.length} entries to ${targetPath}`, {
+            count: list.length,
+            path: targetPath
+          }),
+          "success"
+        );
+        try {
+          if (typeof ctx?.workspace?.open === "function") {
+            await ctx.workspace.open(targetPath);
+          }
+        } catch {
+        }
+      } catch (err) {
+        notify(ctx, String(err?.message || err), "error");
+      } finally {
+        syncHistoryHeader();
+      }
     });
     historyClearBtn.addEventListener("click", (e) => {
       e.stopPropagation();

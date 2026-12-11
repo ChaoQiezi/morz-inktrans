@@ -158,10 +158,23 @@ function makeHttpError(status, body) {
   return err;
 }
 
+const BROWSER_USER_AGENT =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+
+function withDefaultUa(opts = {}) {
+  const headers = opts.headers ? { ...opts.headers } : {};
+  const hasUa = Object.keys(headers).some((k) => k.toLowerCase() === "user-agent");
+  if (!hasUa) {
+    headers["User-Agent"] = BROWSER_USER_AGENT;
+  }
+  return { ...opts, headers };
+}
+
 async function fetchJson(http, url, opts = {}) {
+  const merged = withDefaultUa(opts);
   const res = typeof http.requestJson === "function"
-    ? await http.requestJson(url, opts)
-    : await http.request(url, opts);
+    ? await http.requestJson(url, merged)
+    : await http.request(url, merged);
   if (res.ok === false || (typeof res.status === "number" && (res.status < 200 || res.status >= 300))) {
     throw makeHttpError(res.status, res.body);
   }
@@ -174,7 +187,7 @@ async function fetchJson(http, url, opts = {}) {
 }
 
 async function fetchHtml(http, url, opts = {}) {
-  const res = await http.request(url, opts);
+  const res = await http.request(url, withDefaultUa(opts));
   if (res.ok === false || (typeof res.status === "number" && (res.status < 200 || res.status >= 300))) {
     throw makeHttpError(res.status, res.body);
   }

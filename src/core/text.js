@@ -968,3 +968,95 @@ export function parseMarkdownBlocks(content) {
 
   return blocks;
 }
+
+const MD_STRUCTURAL_LINE_RE =
+  /^[ \t]*(?:#{1,6}[ \t]|>[ \t]?|[-*+][ \t]|\d+[.)][ \t]|\||```|~~~|\$\$|(?:-{3,}|\*{3,}|_{3,})[ \t]*$)/;
+
+const SENTENCE_END_RE = /[.!?:;。！？：；…»”"'\])]\s*$/;
+const CJK_TAIL_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]$/;
+const CJK_HEAD_RE = /^[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+
+/**
+ * 智能合并学术 PDF / 排版复制引入的句中硬换行：
+ * - 严格保留空行分段、围栏代码块、数学公式块（$$...$$）、标题、列表、引用、表格；
+ * - 自动修复英文断词连字符（如 "vege-\ntation" -> "vegetation"）；
+ * - 仅合并非句末标点结尾的相邻普通正文行，避免翻译把半截英文翻碎。
+ */
+export function mergePdfLineBreaks(str) {
+  if (typeof str !== "string" || !str.includes("\n")) return typeof str === "string" ? str : "";
+
+  const lines = str.replace(/\r\n?/g, "\n").split("\n");
+  const out = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inMath = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (inFence) {
+      out.push(line);
+      const closeM = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
+      if (closeM && closeM[1][0] === fenceChar && closeM[1].length >= fenceLen) {
+        inFence = false;
+      }
+      continue;
+    }
+
+    const openFence = line.match(/^[ \t]*(`{3,}|~{3,})/);
+    if (openFence) {
+      inFence = true;
+      fenceChar = openFence[1][0];
+      fenceLen = openFence[1].length;
+      out.push(line);
+      continue;
+    }
+
+    if (/^[ \t]*\$\$[ \t]*$/.test(line)) {
+      inMath = !inMath;
+      out.push(line);
+      continue;
+    }
+    if (inMath) {
+      out.push(line);
+      continue;
+    }
+
+    if (!trimmed || MD_STRUCTURAL_LINE_RE.test(line)) {
+      out.push(line);
+      continue;
+    }
+
+    if (out.length === 0) {
+      out.push(line);
+      continue;
+    }
+
+    const prev = out[out.length - 1];
+    const prevTrim = prev.trimEnd();
+    if (!prevTrim || MD_STRUCTURAL_LINE_RE.test(prev)) {
+      out.push(line);
+      continue;
+    }
+
+    // 英文 PDF 断词连字符（"vege-" + "tation" -> "vegetation"）
+    if (/[A-Za-z]{2,}-$/.test(prevTrim) && /^[a-z]/.test(trimmed)) {
+      out[out.length - 1] = prevTrim.slice(0, -1) + trimmed;
+      continue;
+    }
+
+    // 句末标点结尾则保留原换行
+    if (SENTENCE_END_RE.test(prevTrim)) {
+      out.push(line);
+      continue;
+    }
+
+    // 中日韩行间不插空格，拉丁/混排补单空格
+    const joiner = CJK_TAIL_RE.test(prevTrim) && CJK_HEAD_RE.test(trimmed) ? "" : " ";
+    out[out.length - 1] = `${prevTrim}${joiner}${trimmed}`;
+  }
+
+  return out.join("\n");
+}

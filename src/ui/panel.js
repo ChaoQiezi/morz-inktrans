@@ -720,6 +720,12 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
     // ── 5. 内嵌可折叠翻译历史抽屉 ──
     const historyChevronSlot = el("span", { class: "mzt-row", style: { gap: "0" } });
     const historyTitleEl = el("span", { text: L("panel.historyTitle", "翻译历史", "History") });
+    const historyExportBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: L("btn.exportHistory", "导出笔记", "Export"),
+      title: L("btn.exportHistoryTip", "将当前历史记录导出为 Markdown 笔记", "Export translation history as a Markdown note"),
+    });
     const historyClearBtn = el("button", {
       type: "button",
       class: "mzt-btn mzt-danger",
@@ -729,7 +735,7 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
       "div",
       { class: "mzt-history-head" },
       el("div", { class: "mzt-row", style: { gap: "4px" } }, historyChevronSlot, historyTitleEl),
-      historyClearBtn
+      el("div", { class: "mzt-row", style: { gap: "4px" } }, historyExportBtn, historyClearBtn)
     );
 
     const historySearch = el("input", {
@@ -856,6 +862,7 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
       historyDrawer.classList.toggle("is-collapsed", !state.historyOpen);
       historyToggleBtn.classList.toggle("is-active", state.historyOpen);
       historyToggleBtn.setAttribute("aria-expanded", String(Boolean(state.historyOpen)));
+      historyExportBtn.disabled = count === 0;
       historyClearBtn.disabled = count === 0;
     };
 
@@ -1386,6 +1393,100 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
     historyHead.addEventListener("click", () => {
       state.historyOpen = !state.historyOpen;
       renderHistoryList(true);
+    });
+
+    historyExportBtn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const query = state.historyQuery.trim();
+      const list = query
+        ? (typeof rt?.searchHistory === "function" ? rt.searchHistory(query) : [])
+        : (Array.isArray(rt?.history) ? rt.history : []);
+      if (!list.length) {
+        notify(ctx, L("msg.noHistory", "暂无翻译历史记录", "No translation history yet"), "info");
+        return;
+      }
+
+      const now = new Date();
+      const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const isZh = typeof i18n?.isZh === "function" ? i18n.isZh() : true;
+      const titleLine = isZh
+        ? `# 墨译记录（${dateStr}）`
+        : `# InkTrans History (${dateStr})`;
+      const lines = [titleLine, ""];
+      if (query) {
+        lines.push(isZh ? `> 筛选关键词：\`${query}\`` : `> Filter: \`${query}\``, "");
+      }
+
+      for (const item of list) {
+        const rawText = String(item.raw || "").trim();
+        const resText = String(item.result || "").trim();
+        const svcName = getServiceLabel(services, item.service, rt?.settings, i18n);
+        if (!rawText && !resText) continue;
+        if (item.mode === "dict" || (!rawText.includes("\n") && rawText.length <= 40 && !/\s{1}.*\s/.test(rawText))) {
+          lines.push(`## ${rawText}`, "");
+          if (resText) lines.push(resText, "");
+          lines.push(`*${svcName}*`, "");
+        } else {
+          const quotedRaw = rawText
+            .split("\n")
+            .map((l) => `> ${l}`)
+            .join("\n");
+          lines.push(quotedRaw, "", resText, "", `*${svcName}*`, "", "---", "");
+        }
+      }
+
+      const md = `${lines.join("\n").trim()}\n`;
+
+      const createFn = ctx?.vault?.create;
+      if (typeof createFn !== "function") {
+        await copyText(ctx, md, i18n);
+        return;
+      }
+
+      const existing = new Set();
+      try {
+        const entries = await ctx?.vault?.list?.();
+        if (Array.isArray(entries)) {
+          for (const entry of entries) {
+            const p = typeof entry === "string" ? entry : entry?.path;
+            if (p) existing.add(String(p).replace(/^\/+/, ""));
+          }
+        }
+      } catch {
+        // 忽略目录列举失败
+      }
+
+      const baseName = isZh ? `墨译记录-${dateStr}` : `InkTrans-History-${dateStr}`;
+      let targetPath = `${baseName}.md`;
+      let seq = 2;
+      while (existing.has(targetPath)) {
+        targetPath = `${baseName}-${seq}.md`;
+        seq++;
+      }
+
+      historyExportBtn.disabled = true;
+      try {
+        await createFn(targetPath, md);
+        notify(
+          ctx,
+          L("msg.historyExported", `已导出 ${list.length} 条记录至 ${targetPath}`, `Exported ${list.length} entries to ${targetPath}`, {
+            count: list.length,
+            path: targetPath,
+          }),
+          "success"
+        );
+        try {
+          if (typeof ctx?.workspace?.open === "function") {
+            await ctx.workspace.open(targetPath);
+          }
+        } catch {
+          // 忽略自动打开失败
+        }
+      } catch (err) {
+        notify(ctx, String(err?.message || err), "error");
+      } finally {
+        syncHistoryHeader();
+      }
     });
 
     historyClearBtn.addEventListener("click", (e) => {

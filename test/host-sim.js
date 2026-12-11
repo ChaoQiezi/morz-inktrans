@@ -1338,7 +1338,7 @@ async function runAllTests() {
     JSON.stringify(distEntries) === JSON.stringify(["icon.png", "icon.svg", "main.js", "manifest.json", "styles.css"]),
     distEntries.join(", ")
   );
-  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.1.1", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.1.1", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
+  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.2.0", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.2.0", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
   check("manifest.sdk === 1", distManifest.sdk === 1, distManifest.sdk);
   check("manifest.styles === 'styles.css'", distManifest.styles === "styles.css", distManifest.styles);
   check("manifest.main === 'main.js'", distManifest.main === "main.js", distManifest.main);
@@ -2244,6 +2244,23 @@ async function runAllTests() {
         JSON.stringify({ hasCard: Boolean(supportCard), segs: segBtns.length, hasKofi: Boolean(kofiPanel && !kofiPanel.hidden), hasOldDetails, supporter: H.storageMap.get("supporter") })
       );
       supportCard?.querySelector(".mzt-dialog-close")?.click();
+
+      // v2.2.0 侧栏翻译历史一键导出为 Markdown 笔记（重名自动递增，不覆盖已有笔记）
+      await H.runCommand("open-panel");
+      await flushMicrotasks();
+      const exportHistBtn = [...(H.activePanelRoot?.querySelectorAll(".mzt-history-head button") || [])].find((b) =>
+        (b.textContent || "").includes("导出")
+      );
+      const vaultCountBeforeExport = H.vaultFiles.size;
+      exportHistBtn?.click();
+      await waitFor(() => H.vaultFiles.size > vaultCountBeforeExport);
+      const exportedKey = [...H.vaultFiles.keys()].find((k) => k.startsWith("墨译记录-") && k.endsWith(".md"));
+      const exportedBody = exportedKey ? H.vaultFiles.get(exportedKey) : "";
+      check(
+        "v2.2.0 侧栏历史一键导出 Markdown 笔记成功且格式完整",
+        Boolean(exportedKey && exportedBody.includes("# 墨译记录") && exportedBody.length > 20),
+        exportedKey || "missing"
+      );
     } finally {
       delete window.__sdkOpenSettings;
     }

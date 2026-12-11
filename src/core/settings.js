@@ -189,6 +189,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   noteInsertMode: "append",
   noteTemplate: "\n> {{result}}\n",
   protectMarkdown: true,
+  mergeLineBreaks: true,
   concatKey: true,
   attachDocContext: false,
   llmStream: true,
@@ -198,6 +199,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   dictService: "youdaodict",
   sourceLanguage: "auto",
   targetLanguage: "zh-Hans",
+  secondTargetLanguage: "en",
   fallbackServices: ["huoshanweb", "googleapi", "mymemory"],
   disabledServices: [],
   hideUnconfiguredServices: true,
@@ -394,6 +396,7 @@ function computeContextualDefaults(ctx) {
     ...DEFAULT_SETTINGS,
     dictService: isDesktop ? "youdaodict" : "freedictionaryapi",
     targetLanguage: isZh ? "zh-Hans" : "en",
+    secondTargetLanguage: isZh ? "en" : "zh-Hans",
     disabledLanguages: isZh ? "zh,zh-CN,zh-Hans,中文" : "",
     fallbackServices: [...DEFAULT_SETTINGS.fallbackServices],
     disabledServices: [...DEFAULT_SETTINGS.disabledServices],
@@ -546,6 +549,7 @@ export function normalizeSettings(raw, ctx) {
     "autoPlay",
     "enableNote",
     "protectMarkdown",
+    "mergeLineBreaks",
     "concatKey",
     "attachDocContext",
     "llmStream",
@@ -581,6 +585,13 @@ export function normalizeSettings(raw, ctx) {
   out.sourceLanguage = safeNormalizeLang(out.sourceLanguage, "auto");
   const normTarget = safeNormalizeLang(out.targetLanguage, base.targetLanguage);
   out.targetLanguage = normTarget === "auto" ? base.targetLanguage : normTarget;
+  const rawSecond = String(src.secondTargetLanguage !== undefined ? src.secondTargetLanguage : base.secondTargetLanguage ?? "").trim();
+  if (!rawSecond) {
+    out.secondTargetLanguage = "";
+  } else {
+    const normSecond = safeNormalizeLang(rawSecond, "");
+    out.secondTargetLanguage = normSecond === "auto" ? "" : normSecond;
+  }
 
   out.translateService = String(out.translateService || base.translateService).trim() || base.translateService;
   out.dictService = String(out.dictService || base.dictService).trim() || base.dictService;
@@ -1072,6 +1083,12 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
       help: L("set.protectMarkdownHelp", "翻译前用占位符保护行内代码、$...$/$$...$$ 公式、链接 URL 与双链，译后精确还原。", "Preserves inline code, LaTeX math, links, and wikilinks during translation."),
     },
     {
+      key: "mergeLineBreaks",
+      label: L("set.mergeLineBreaks", "自动合并 PDF 句中硬换行", "Auto-join soft line breaks from PDFs"),
+      type: "boolean",
+      help: L("set.mergeLineBreaksHelp", "自动合并从 PDF 复制英文时残留在句中的单个换行并修复断词连字符（保留段落空行、列表、标题与代码块）。", "Joins stray single line breaks and fixes hyphenation from copied PDF text while preserving paragraphs, lists, headings, and code blocks."),
+    },
+    {
       key: "concatKey",
       label: L("set.concatKey", "划词时按住 Ctrl/⌘ 临时拼接", "Hold Ctrl/⌘ while selecting to concatenate"),
       type: "boolean",
@@ -1517,6 +1534,16 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
       label: L("set.targetLanguage", "默认目标语言", "Target language"),
       type: "select",
       options: dstLangOpts,
+    },
+    {
+      key: "secondTargetLanguage",
+      label: L("set.secondTargetLanguage", "第二目标语言（同语自动互译）", "Secondary target (auto-reverse)"),
+      type: "select",
+      options: [
+        ["", L("lang.none", "关闭（不自动切换）", "Off (do not auto-switch)")],
+        ...dstLangOpts,
+      ],
+      help: L("set.secondTargetLanguageHelp", "当源语言为自动检测且检测到原文与默认目标语言相同时（如默认译中文却选中了中文），自动改译为此语言。", "When source is auto-detect and matches the target language, automatically translate into this secondary language instead."),
     },
     {
       key: "dictService",

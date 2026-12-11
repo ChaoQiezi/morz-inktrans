@@ -3054,4 +3054,88 @@ describe("6. 设置 Schema 与运行时调度", () => {
       rt.dispose();
     }
   });
+
+  it("v2.2.0 新增：PDF 断行自动合并 / 第二目标语言自动互译 / 词典与音频默认 Edge UA", async () => {
+    // 1. mergePdfLineBreaks：合并句中硬换行与英文断词连字符，保留段落空行、列表、标题、代码块与公式块
+    const pdfInput = [
+      "# Alpine Dry Valleys",
+      "",
+      "In deeply incised alpine",
+      "gorges, valley-bottom vege-",
+      "tation stress drives inverted",
+      "zones.",
+      "Next sentence stays on new line.",
+      "",
+      "- first item",
+      "- second item",
+      "",
+      "```js",
+      "const a = 1",
+      "const b = 2",
+      "```",
+      "",
+      "$$",
+      "E = mc^2",
+      "F = ma",
+      "$$",
+    ].join("\n");
+    const merged = T.mergePdfLineBreaks(pdfInput);
+    assert.ok(merged.includes("In deeply incised alpine gorges, valley-bottom vegetation stress drives inverted zones."));
+    assert.ok(merged.includes("zones.\nNext sentence stays on new line."));
+    assert.ok(merged.includes("# Alpine Dry Valleys\n\n"));
+    assert.ok(merged.includes("- first item\n- second item"));
+    assert.ok(merged.includes("const a = 1\nconst b = 2"));
+    assert.ok(merged.includes("E = mc^2\nF = ma"));
+
+    // 2. 第二目标语言（同语自动互译）：默认译中文，手动选中中文句子时自动翻转译为英语；auto:true 时仍尊重 disabledLanguages
+    const ctx = createMockCtx({
+      settings: {
+        translateService: "bing",
+        sourceLanguage: "auto",
+        targetLanguage: "zh-Hans",
+        secondTargetLanguage: "en",
+        disabledLanguages: "zh,zh-Hans,中文",
+        mergeLineBreaks: true,
+      },
+    });
+    const seenRequests = [];
+    const http = createMockHttp((rec) => {
+      seenRequests.push(rec);
+      if (rec.url.includes("edge.microsoft.com")) {
+        const u = new URL(rec.url);
+        const body = JSON.parse(rec.body);
+        return [{ translations: [{ text: `[${u.searchParams.get("to")}] ${body[0]}` }] }];
+      }
+      if (rec.url.includes("dict.youdao.com")) {
+        return { ec: { word: [{ usphone: "test", trs: [{ tr: [{ l: { i: ["n. 测试"] } }] }] }] } };
+      }
+      throw new Error(`Unexpected URL: ${rec.url}`);
+    });
+    const rt = R.createRuntime({ ctx, http, services: SVC });
+    try {
+      await rt.readSettings();
+
+      // 手动翻译中文 -> 自动翻转为 secondTargetLanguage ("en")
+      const zhManual = await rt.translate("在深切的高寒峡谷中，谷底水分胁迫显著影响植被分布。", { auto: false });
+      assert.equal(zhManual.to, "en");
+      assert.ok(zhManual.text.startsWith("[en] "));
+
+      // 自动划词中文 -> 仍被 disabledLanguages 拦截
+      const zhAuto = await rt.translate("在深切的高寒峡谷中，谷底水分胁迫显著影响植被分布。", { auto: true });
+      assert.equal(zhAuto.skipped, true);
+      assert.equal(zhAuto.skipReason, "disabled_language");
+
+      // 英文含 PDF 断行 -> 自动合并后再发请求
+      const enPdf = await rt.translate("Valley-bottom vege-\ntation stress occurs\nhere.", { auto: false });
+      assert.equal(enPdf.to, "zh-Hans");
+      assert.ok(enPdf.text.includes("Valley-bottom vegetation stress occurs here."));
+
+      // 词典请求默认携带现代 Edge User-Agent
+      await rt.translate("ephemeral", { auto: false, allowDict: true, dictService: "youdaodict" });
+      const dictReq = seenRequests.find((r) => r.url.includes("dict.youdao.com"));
+      assert.ok(dictReq && /Edg\/\d+/.test(dictReq.headers["User-Agent"] || ""));
+    } finally {
+      rt.dispose();
+    }
+  });
 });

@@ -1,6 +1,6 @@
 {
   "name": "morz-translate",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "description": "InkTrans (墨译) — Morz Native SDK v1 translation plugin. Built with esbuild into dist/ (manifest.json + main.js + styles.css + icon.svg + icon.png) with zero runtime dependencies; jsdom is used only for offline host contract tests.",
   "author": "ChaoQiezi",

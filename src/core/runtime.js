@@ -592,7 +592,14 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
       : settings;
 
     const isBatch = Array.isArray(opts.texts) && opts.texts.length > 0;
-    const raw = textMod.normalizeText(opts.text ?? "", { splitChar: cfg.splitChar });
+    const rawNormalized = textMod.normalizeText(opts.text ?? "", { splitChar: cfg.splitChar });
+    const shouldMergeBreaks =
+      !isBatch &&
+      (opts.mergeLineBreaks !== undefined ? Boolean(opts.mergeLineBreaks) : Boolean(cfg.mergeLineBreaks));
+    const raw =
+      shouldMergeBreaks && typeof textMod.mergePdfLineBreaks === "function"
+        ? textMod.mergePdfLineBreaks(rawNormalized)
+        : rawNormalized;
     const rawTexts = isBatch
       ? opts.texts.map((item) => textMod.normalizeText(item ?? "", { splitChar: cfg.splitChar }))
       : null;
@@ -603,7 +610,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     const rawTo = opts.to
       ? languagesMod.normalizeLangCode(opts.to)
       : languagesMod.normalizeLangCode(cfg.targetLanguage || "zh-Hans");
-    const to = rawTo === "auto" ? cfg.targetLanguage || "zh-Hans" : rawTo;
+    let to = rawTo === "auto" ? cfg.targetLanguage || "zh-Hans" : rawTo;
     const primarySvcId = opts.service || cfg.translateService || DEFAULT_SETTINGS.translateService;
 
     if (!raw && (!rawTexts || rawTexts.every((t) => !t))) {
@@ -644,6 +651,18 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           fallbackUsed: false,
           fromCache: false,
         };
+      }
+    }
+
+    // 智能第二目标语言自动互译：源语言为 auto、未禁用且推断原文与目标语同主语种时自动翻转（如中↔英）
+    if (from === "auto" && !opts.explicitTo && cfg.secondTargetLanguage) {
+      const probeText = raw || (rawTexts ? rawTexts.join(" ") : "");
+      const guessedSrc = languagesMod.guessLanguage(probeText);
+      const guessedPrimary = guessedSrc ? String(guessedSrc).split("-")[0].toLowerCase() : "";
+      const toPrimary = String(to || "").split("-")[0].toLowerCase();
+      const secondPrimary = String(cfg.secondTargetLanguage || "").split("-")[0].toLowerCase();
+      if (guessedPrimary && toPrimary && guessedPrimary === toPrimary && secondPrimary && secondPrimary !== toPrimary) {
+        to = cfg.secondTargetLanguage;
       }
     }
 
@@ -1503,6 +1522,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           task.dict = r.dict || null;
           task.service = r.service || task.requestedService;
           task.detectedFrom = r.detectedFrom || null;
+          if (r.to) task.to = r.to;
           task.fallbackUsed = Boolean(r.fallbackUsed);
           task.fromCache = Boolean(r.fromCache);
           task.mode = r.dict ? "dict" : "sentence";

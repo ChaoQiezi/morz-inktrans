@@ -676,8 +676,15 @@ export function createHttpClient(ctx, opts = {}) {
    * 供运行时转成 Blob URL 规避 CSP media-src 对 http: 的限制与 CORS 问题。
    */
   const fetchAudioBytes = async (url, reqOpts = {}) => {
+    const headers = reqOpts.headers ? { ...reqOpts.headers } : {};
+    const hasUa = Object.keys(headers).some((k) => k.toLowerCase() === "user-agent");
+    if (!hasUa) {
+      headers["User-Agent"] =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0";
+    }
     const res = await request(url, {
       ...reqOpts,
+      headers,
       method: "GET",
       responseType: "bytes",
     });
