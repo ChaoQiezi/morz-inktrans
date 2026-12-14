@@ -426,8 +426,8 @@
   display: flex;
   flex-direction: column;
   min-width: 280px;
-  max-width: min(480px, calc(100vw - 24px));
-  max-height: min(64vh, 520px);
+  max-width: min(680px, calc(100vw - 20px));
+  max-height: min(64vh, calc(100vh - 20px));
   background: var(--mzt-bg);
   border: 1px solid var(--mzt-border);
   border-radius: var(--mzt-radius-lg);
@@ -2136,4 +2136,419 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* ==========================================================================
+   富文本、Markdown 与 LaTeX 数学公式渲染样式（弹窗 / 侧栏 / 多引擎对比共用）
+   ========================================================================== */
+
+.mzt-rich-seg {
+  white-space: pre-wrap;
+}
+
+/* 数学公式容器（行内 + 块级） */
+.mzt-math-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.5px;
+  padding: 1px 5px;
+  margin: 0 2px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--mzt-accent) 9%, transparent);
+  color: var(--mzt-strong);
+  font-family: "Cambria Math", "Latin Modern Math", "STIX Two Math", "Times New Roman", Georgia, serif;
+  font-size: 0.98em;
+  line-height: 1.35;
+  vertical-align: baseline;
+  white-space: normal;
+}
+
+.mzt-math-inline.has-tall {
+  align-items: center;
+  vertical-align: middle;
+  padding: 2px 6px;
+}
+
+.mzt-math-block {
+  display: flex;
+  justify-content: center;
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-radius: var(--mzt-radius);
+  background: color-mix(in srgb, var(--mzt-panel) 78%, var(--mzt-bg));
+  border: 1px solid color-mix(in srgb, var(--mzt-border) 72%, transparent);
+  color: var(--mzt-strong);
+  font-family: "Cambria Math", "Latin Modern Math", "STIX Two Math", "Times New Roman", Georgia, serif;
+  font-size: 1.05em;
+  line-height: 1.45;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+
+.mzt-math-display-line {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  gap: 0.04em;
+}
+
+.mzt-math-inline.is-host-math,
+.mzt-math-block.is-host-math {
+  font-family: inherit;
+}
+
+.mzt-math-inline mjx-container,
+.mzt-math-block mjx-container {
+  display: inline-block;
+  margin: 0 !important;
+  vertical-align: middle;
+}
+
+.mzt-math-inline mjx-container svg,
+.mzt-math-block mjx-container svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.mzt-math-var {
+  font-style: italic;
+}
+
+.mzt-math-rm,
+.mzt-math-fn,
+.mzt-math-num-lit,
+.mzt-math-bb {
+  font-style: normal;
+}
+
+.mzt-math-fn {
+  padding-right: 0.14em;
+}
+
+.mzt-math-bf {
+  font-weight: 700;
+  font-style: normal;
+}
+
+.mzt-math-cal {
+  font-family: "Snell Roundhand", "Segoe Script", Georgia, serif;
+  font-style: italic;
+}
+
+.mzt-math-tt {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-style: normal;
+  font-size: 0.9em;
+}
+
+.mzt-math-bin {
+  padding: 0 0.28em;
+  font-style: normal;
+}
+
+.mzt-math-op {
+  padding: 0 0.16em;
+  font-style: normal;
+}
+
+.mzt-math-bigop {
+  font-size: 1.32em;
+  line-height: 1;
+  padding: 0 0.08em;
+  font-style: normal;
+}
+
+.mzt-math-limits {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  margin: 0 0.18em 0 0.08em;
+  line-height: 1;
+}
+
+.mzt-math-limit-top,
+.mzt-math-limit-bot {
+  font-size: 0.68em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.mzt-math-limit-top {
+  margin-bottom: 1px;
+}
+
+.mzt-math-limit-bot {
+  margin-top: 1px;
+}
+
+.mzt-math-sup,
+.mzt-math-sub {
+  font-size: 0.72em;
+  line-height: 1;
+  position: relative;
+  display: inline-block;
+  margin-right: 0.1em;
+}
+
+.mzt-math-sup {
+  top: -0.38em;
+}
+
+.mzt-math-sub {
+  top: 0.28em;
+}
+
+.mzt-math-scripts {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  vertical-align: middle;
+  line-height: 0.92;
+  margin: 0 0.12em 0 0.04em;
+}
+
+.mzt-math-scripts > .mzt-math-sup,
+.mzt-math-scripts > .mzt-math-sub {
+  top: 0;
+  margin-right: 0;
+  line-height: 1;
+}
+
+/* 居中上下分式 \frac{a}{b} */
+.mzt-math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.18em;
+  font-size: 0.86em;
+  line-height: 1.16;
+}
+
+.mzt-math-num {
+  padding: 0 0.24em 2px;
+  border-bottom: 1px solid currentColor;
+  text-align: center;
+}
+
+.mzt-math-den {
+  padding: 2px 0.24em 0;
+  text-align: center;
+}
+
+/* 根号 \sqrt{x}（无断点 SVG 根号 + 顶横线无缝衔接） */
+.mzt-math-sqrt {
+  display: inline-flex;
+  align-items: stretch;
+  margin: 0 0.12em;
+}
+
+.mzt-math-root {
+  font-size: 0.66em;
+  margin-right: -0.22em;
+  align-self: flex-start;
+  margin-top: 0.1em;
+}
+
+.mzt-math-rad-svg {
+  width: 0.68em;
+  height: auto;
+  min-height: 1.25em;
+  flex-shrink: 0;
+  display: block;
+  margin-right: -0.5px;
+}
+
+.mzt-math-radicand {
+  display: inline-flex;
+  align-items: center;
+  border-top: 1.25px solid currentColor;
+  padding: 1.5px 0.22em 0 0.12em;
+  line-height: 1.2;
+}
+
+.mzt-math-over {
+  text-decoration: overline;
+}
+
+.mzt-math-under {
+  text-decoration: underline;
+}
+
+.mzt-math-env {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  vertical-align: middle;
+}
+
+.mzt-math-delim {
+  font-size: 1.55em;
+  font-weight: 200;
+  line-height: 0.95;
+  opacity: 0.9;
+}
+
+.mzt-math-grid {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mzt-math-grid-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mzt-math-grid-cell {
+  text-align: left;
+}
+
+.mzt-math-binom-top,
+.mzt-math-binom-bot {
+  padding: 0 0.16em;
+  text-align: center;
+  line-height: 1.1;
+}
+
+.mzt-math-stack {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.1em;
+  line-height: 1;
+}
+
+.mzt-math-stack-mod {
+  font-size: 0.68em;
+  line-height: 1.05;
+}
+
+.mzt-math-stack-base {
+  line-height: 1.15;
+}
+
+.mzt-math-boxed {
+  display: inline-flex;
+  align-items: baseline;
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+}
+
+.mzt-math-tag {
+  margin-left: 0.6em;
+  font-size: 0.85em;
+  color: var(--mzt-muted);
+  font-style: normal;
+}
+
+/* 行内代码与围栏代码块 */
+.mzt-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--mzt-badge-bg);
+  border: 1px solid color-mix(in srgb, var(--mzt-border) 68%, transparent);
+  color: var(--mzt-strong);
+  white-space: break-spaces;
+  word-break: break-word;
+}
+
+.mzt-code-block {
+  position: relative;
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: var(--mzt-radius-sm);
+  background: color-mix(in srgb, var(--mzt-panel) 85%, var(--mzt-bg));
+  border: 1px solid var(--mzt-border);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.mzt-code-lang {
+  display: inline-block;
+  margin-bottom: 4px;
+  font-size: 10.5px;
+  color: var(--mzt-muted);
+  text-transform: lowercase;
+}
+
+.mzt-code-body {
+  display: block;
+  font-family: inherit;
+  color: var(--mzt-strong);
+}
+
+/* Markdown 链接、双链与嵌入图片紧凑占位胶囊 */
+.mzt-md-link {
+  color: var(--mzt-accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--mzt-accent) 46%, transparent);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.mzt-md-link:hover {
+  text-decoration-color: var(--mzt-accent);
+}
+
+.mzt-wikilink {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  margin: 0 1px;
+  border-radius: 4px;
+  background: var(--mzt-accent-soft);
+  color: var(--mzt-accent);
+  font-size: 0.94em;
+  line-height: 1.4;
+}
+
+.mzt-md-image-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  margin: 0 1px;
+  border-radius: 999px;
+  background: var(--mzt-badge-bg);
+  border: 1px solid color-mix(in srgb, var(--mzt-border) 75%, transparent);
+  color: var(--mzt-muted);
+  font-size: 0.85em;
+  line-height: 1.5;
+  vertical-align: baseline;
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mzt-md-image-icon {
+  font-size: 0.9em;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+
+.mzt-md-image-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mzt-mark {
+  background: color-mix(in srgb, var(--mzt-accent) 22%, transparent);
+  color: var(--mzt-strong);
+  padding: 0 3px;
+  border-radius: 3px;
 }

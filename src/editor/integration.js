@@ -1,7 +1,7 @@
 // 编辑器多屏/阅读模式/附件守卫、安全笔记写入、整篇/文件树翻译、命令/菜单/状态栏与可配快捷键集成
 // 纯标准 Web / ES2022 ESM，无 Node 模块，无动态代码执行。
 
-import { formatNoteInsertion, normalizeText } from "../core/text.js";
+import { classifySelectionContent, formatNoteInsertion, normalizeText } from "../core/text.js";
 import { LANGS, getLangName, normalizeLangCode } from "../core/languages.js";
 import { isPermissionDeniedError } from "../core/http.js";
 
@@ -67,11 +67,25 @@ function isInputControlNode(target) {
   return false;
 }
 
+function isNonTranslatableWidgetTarget(target) {
+  if (!target) return false;
+  const elNode = target.nodeType === 1 ? target : target.parentElement;
+  if (!elNode || typeof elNode.closest !== "function") return false;
+  // 图片说明文字框内若用户主动划词允许放行；数学源码编辑态由语义分类器判断是否含周边文字
+  if (elNode.closest(".md-image-caption, .md-image-caption-input, .md-math-source")) return false;
+  return Boolean(
+    elNode.closest(
+      "img, video, audio, canvas, .md-image, .md-image-figure, .md-embed-image, .md-image-tools, .md-image-resize, .md-image-gallery, .md-image-gallery-cell, .md-image-gallery-tools, .md-embed-wrap, .md-embed-block, .md-mermaid, .mermaid, .md-math-block, .md-math-inline, .md-math-edit-toggle, .md-math-source-toggle, .md-hr-widget, .md-code-header, .md-table-tools, .md-link-open"
+    )
+  );
+}
+
 function isSelectionNodeAllowedForDomFallback(node) {
   if (!node) return false;
   const el = node.nodeType === 1 ? node : node.parentElement;
   if (!el || typeof el.closest !== "function") return false;
   if (isPluginUiNode(el)) return false;
+  if (isNonTranslatableWidgetTarget(el)) return false;
   if (el.closest(".modal, .modal-backdrop, .palette-backdrop, .statusbar, .right-panel, input, textarea, select")) {
     return false;
   }
@@ -201,10 +215,12 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
   let readingModeState = false;
   let pointerDown = false;
   let pluginUiPointerDown = false;
+  let nonTextWidgetPointerDown = false;
   let pendingPointerSelection = false;
   let lastReleaseTs = 0;
   let lastOutsidePointerTs = 0;
   let lastPluginUiPointerTs = 0;
+  let lastNonTextWidgetTs = 0;
   let lastEditorKeyClearTs = 0;
   let lastPointerPos = null;
   let ctrlHeld = false;
@@ -643,6 +659,30 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       return null;
     }
 
+    // Markdown / 媒体语义分级守卫：防止点击图片、公式、链接或纯符号时误弹翻译窗
+    const contentClass = classifySelectionContent(text, { splitChar: rt?.settings?.splitChar });
+    if (!contentClass.translatable) {
+      if (isAuto) {
+        return null;
+      }
+      // 手动命令允许用户显式翻译代码块（如让大模型解释或翻注释），其余纯媒体/公式/链接给出克制提示
+      if (contentClass.kind !== "code") {
+        const noticeByKind = {
+          image: L("msg.skipImage", "选中内容为图片或媒体嵌入，无需翻译", "Selected content is an image or media embed"),
+          math: L("msg.skipMath", "选中内容为纯数学公式，无需翻译", "Selected content is a math formula"),
+          url: L("msg.skipUrl", "选中内容为链接或文件路径，无需翻译", "Selected content is a URL or file path"),
+          wikilink: L("msg.skipWikilink", "选中内容为内部双链引用，无需翻译", "Selected content is an internal link reference"),
+        };
+        notify(
+          noticeByKind[contentClass.kind] ||
+            L("msg.skipNonText", "选中内容不含可翻译文本", "Selection has no translatable text"),
+          "info",
+          2400
+        );
+        return null;
+      }
+    }
+
     const shouldConcat = Boolean(opts.concat || rt?.concatMode);
     const shouldShowPopup =
       opts.showPopup !== undefined
@@ -759,10 +799,20 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
   const runDebouncedAutoSelection = (view, { fromDom = false, domRect = null, concatOverride = false } = {}) => {
     debounceTimer = null;
     if (disposed || pointerDown || isAttachmentView()) return;
+    if (view?.dom?.classList?.contains?.("morz-image-selected")) {
+      onSelectionCleared({ closePopup: false });
+      return;
+    }
 
     const sel = fromDom ? getSelectedTextAndRange(null) : getSelectedTextAndRange(view);
     const cleaned = normalizeText(sel.text, { splitChar: rt?.settings?.splitChar });
     if (!cleaned) {
+      onSelectionCleared({ closePopup: false });
+      return;
+    }
+
+    const contentClass = classifySelectionContent(sel.text, { splitChar: rt?.settings?.splitChar });
+    if (!contentClass.translatable) {
       onSelectionCleared({ closePopup: false });
       return;
     }
@@ -1820,6 +1870,17 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
                   return;
                 }
 
+                // Morz 点击图片时会程序化选中 ![alt](url) 并挂上 .morz-image-selected，绝不误触发划词弹窗
+                if (
+                  nonTextWidgetPointerDown ||
+                  Date.now() - lastNonTextWidgetTs < 350 ||
+                  view?.dom?.classList?.contains?.("morz-image-selected")
+                ) {
+                  pendingPointerSelection = false;
+                  cancelPendingDebounce();
+                  return;
+                }
+
                 pendingView = view;
                 // 在选区发生的瞬间立即锁存 Ctrl/⌘ 修饰键状态
                 latchConcatModifier(null);
@@ -1877,11 +1938,23 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       if (e.button !== undefined && e.button !== 0) return;
       if (isPluginUiNode(e.target)) {
         pluginUiPointerDown = true;
+        nonTextWidgetPointerDown = false;
         lastPluginUiPointerTs = Date.now();
         return;
       }
 
+      if (isNonTranslatableWidgetTarget(e.target)) {
+        pluginUiPointerDown = false;
+        nonTextWidgetPointerDown = true;
+        lastNonTextWidgetTs = Date.now();
+        pendingPointerSelection = false;
+        cancelPendingDebounce();
+        hideUnpinnedPopup();
+        return;
+      }
+
       pluginUiPointerDown = false;
+      nonTextWidgetPointerDown = false;
       pointerDown = true;
       lastOutsidePointerTs = Date.now();
       pendingPointerSelection = false;
@@ -1902,6 +1975,14 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
         pluginUiPointerDown = false;
         lastPluginUiPointerTs = now;
         pendingPointerSelection = false;
+        return;
+      }
+      if (nonTextWidgetPointerDown || isNonTranslatableWidgetTarget(e.target)) {
+        nonTextWidgetPointerDown = false;
+        pointerDown = false;
+        lastNonTextWidgetTs = now;
+        pendingPointerSelection = false;
+        cancelPendingDebounce();
         return;
       }
       if (isMouseFallback && !pointerDown && now - lastReleaseTs < POINTER_RELEASE_DEDUP_MS) {

@@ -3138,4 +3138,56 @@ describe("6. 设置 Schema 与运行时调度", () => {
       rt.dispose();
     }
   });
+
+  it("v2.2.1 新增：Markdown 选区语义分类守卫 + 图片/裸 URL 原子保护", () => {
+    // 1. 不应弹窗的非文本内容全部拦截
+    assert.deepEqual(
+      { ok: T.classifySelectionContent("![|center|240](assets/pasted-2.webp)").translatable, kind: T.classifySelectionContent("![|center|240](assets/pasted-2.webp)").kind },
+      { ok: false, kind: "image" }
+    );
+    assert.deepEqual(
+      { ok: T.classifySelectionContent("![[figure-1.png|400]]").translatable, kind: T.classifySelectionContent("![[figure-1.png|400]]").kind },
+      { ok: false, kind: "image" }
+    );
+    assert.equal(T.classifySelectionContent('<img src="a.png" width="200" />').translatable, false);
+    assert.equal(T.classifySelectionContent("[![v2.2.1](https://img.shields.io/badge/v-2.2.1-red)](https://github.com)").kind, "image");
+    assert.equal(T.classifySelectionContent("![Figure 1][fig-ref]").kind, "image");
+    assert.equal(T.classifySelectionContent("$$\\frac{\\alpha}{\\beta} + \\sqrt{x}$$").kind, "math");
+    assert.equal(T.classifySelectionContent("\\(E = mc^2\\)").kind, "math");
+    assert.equal(T.classifySelectionContent("\\[\\int_0^1 f(x)\\,dx\\]").kind, "math");
+    assert.equal(T.classifySelectionContent("$NDVI_{max} = 0.85$").translatable, false);
+    assert.equal(T.classifySelectionContent("```python\nprint('hi')\n```").kind, "code");
+    assert.equal(T.classifySelectionContent("`const x = 1`").translatable, false);
+    assert.equal(T.classifySelectionContent("https://github.com/ChaoQiezi/morz-inktrans").kind, "url");
+    assert.equal(T.classifySelectionContent("[https://morz.app](https://morz.app)").translatable, false);
+    assert.equal(T.classifySelectionContent("[[2026-12-12]]").translatable, false);
+    assert.equal(T.classifySelectionContent("---").translatable, false);
+    assert.equal(T.classifySelectionContent("12345.67").translatable, false);
+
+    // 2. 可译自然语言链接、可读双链别名与混合学术段落正常放行
+    assert.equal(T.classifySelectionContent("[Alpine Dry Valleys](https://example.org/paper)").translatable, true);
+    assert.equal(T.classifySelectionContent("[[paper-2026|Alpine Hydrology]]").translatable, true);
+    const mixed = T.classifySelectionContent("Using $NDVI_{max}$ and ![fig](a.png), see [Morz](https://morz.app).");
+    assert.equal(mixed.translatable, true);
+    assert.equal(mixed.kind, "mixed");
+
+    // 3. protectMarkdown 整块原子保护 Morz 图片、裸 URL 与 \(...\)/\[...\] LaTeX 公式
+    const p = T.protectMarkdown(
+      "See ![|center|240](assets/pasted.webp), \\(\\alpha + \\beta\\), \\[\\sum_i x_i\\], and visit https://morz.app/docs, plus [Dry Valley](https://example.org/dv)."
+    );
+    assert.ok(!p.text.includes("center"), "Morz image syntax should be atomically tokenized");
+    assert.ok(!p.text.includes("\\alpha"), "\\(...\\) inline math should be protected");
+    assert.ok(!p.text.includes("\\sum"), "\\[...\\] block math should be protected");
+    assert.ok(!p.text.includes("https://morz.app"), "Bare URL should be protected");
+    assert.ok(p.text.includes("[Dry Valley]("), "Readable link label should remain translatable");
+    const restored = T.restoreMarkdown(
+      p.text.replace("See", "查看").replace("and visit", "并访问").replace("Dry Valley", "干热河谷"),
+      p.tokens
+    );
+    assert.ok(restored.includes("![|center|240](assets/pasted.webp)"));
+    assert.ok(restored.includes("\\(\\alpha + \\beta\\)"));
+    assert.ok(restored.includes("\\[\\sum_i x_i\\]"));
+    assert.ok(restored.includes("https://morz.app/docs"));
+    assert.ok(restored.includes("[干热河谷](https://example.org/dv)"));
+  });
 });

@@ -8,6 +8,7 @@ import {
   normalizeLangCode,
   getLangName,
 } from "../core/languages.js";
+import { renderRichTextFragment } from "./rich.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -893,9 +894,11 @@ export function renderSentencePairs(
     rtl = false,
     tableLayout = false,
     onCopyPair,
+    onAsyncLayout,
   } = {}
 ) {
   const list = Array.isArray(pairs) ? pairs : [];
+  const isZh = detectIsZh(i18n);
   const root = el("div", {
     class: ["mzt-pairs", tableLayout && "is-table"],
     attrs: { "data-native-context-menu": "true" },
@@ -925,7 +928,9 @@ export function renderSentencePairs(
           : undefined,
     });
 
-    pairEl.appendChild(el("div", { class: "mzt-pair-src", text: String(p.src ?? "") }));
+    const srcEl = el("div", { class: "mzt-pair-src" });
+    srcEl.appendChild(renderRichTextFragment(String(p.src ?? ""), { isZh, onAsyncLayout }));
+    pairEl.appendChild(srcEl);
 
     if (p.error || p.status === "error") {
       const errText = String(
@@ -957,14 +962,13 @@ export function renderSentencePairs(
         })
       );
     } else {
-      pairEl.appendChild(
-        el("div", {
-          class: ["mzt-pair-dst", rtl && "mzt-rtl"],
-          dir: rtl ? "rtl" : undefined,
-          style: dstStyle,
-          text: String(p.dst ?? ""),
-        })
-      );
+      const dstEl = el("div", {
+        class: ["mzt-pair-dst", rtl && "mzt-rtl"],
+        dir: rtl ? "rtl" : undefined,
+        style: dstStyle,
+      });
+      dstEl.appendChild(renderRichTextFragment(String(p.dst ?? ""), { isZh, onAsyncLayout }));
+      pairEl.appendChild(dstEl);
     }
 
     root.appendChild(pairEl);
@@ -1170,6 +1174,7 @@ export function renderTaskResultContent(task, opts = {}) {
     onOpenSettings,
     onSwitchService,
     onTranslateNow,
+    onAsyncLayout,
   } = opts;
 
   if (!task) {
@@ -1388,6 +1393,7 @@ export function renderTaskResultContent(task, opts = {}) {
       rtl,
       tableLayout,
       onCopyPair,
+      onAsyncLayout,
     });
     const hasPartialError =
       Boolean(task.error) ||
@@ -1413,7 +1419,7 @@ export function renderTaskResultContent(task, opts = {}) {
     return pairsEl;
   }
 
-  // 8) 普通文本译文（自动 RTL + 原生右键复制）
+  // 8) 普通文本译文（自动 RTL + 公式/Markdown 富渲染 + 原生右键复制）
   const resultText = String(task.result ?? "");
   if (!resultText) {
     return el("div", {
@@ -1423,13 +1429,19 @@ export function renderTaskResultContent(task, opts = {}) {
     });
   }
 
-  return el("div", {
+  const resultEl = el("div", {
     class: ["mzt-result", rtl && "mzt-rtl"],
     dir: rtl ? "rtl" : undefined,
     style: textStyle,
-    text: resultText,
     attrs: { "data-native-context-menu": "true" },
   });
+  resultEl.appendChild(
+    renderRichTextFragment(resultText, {
+      isZh: detectIsZh(i18n),
+      onAsyncLayout,
+    })
+  );
+  return resultEl;
 }
 
 // ───────────────────────────── 9. 剪贴板复制与轻提示 ───────────────────────

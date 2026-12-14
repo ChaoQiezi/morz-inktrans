@@ -1338,7 +1338,7 @@ async function runAllTests() {
     JSON.stringify(distEntries) === JSON.stringify(["icon.png", "icon.svg", "main.js", "manifest.json", "styles.css"]),
     distEntries.join(", ")
   );
-  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.2.0", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.2.0", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
+  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.2.1", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.2.1", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
   check("manifest.sdk === 1", distManifest.sdk === 1, distManifest.sdk);
   check("manifest.styles === 'styles.css'", distManifest.styles === "styles.css", distManifest.styles);
   check("manifest.main === 'main.js'", distManifest.main === "main.js", distManifest.main);
@@ -2315,6 +2315,121 @@ async function runAllTests() {
     HRestart.dispose();
     await plugin.deactivate();
     check("二次启停后 document.body 浮层零残留且监听零泄漏", window.document.body.querySelectorAll(".mzt-popup-layer, .mzt-dialog-layer").length === 0 && docListenerTracker.count() === baselineDocListeners && winListenerTracker.count() === baselineWinListeners);
+  }
+
+  // 6.15 v2.2.1 视口边界防溢出 + 分档长宽比自适应 + 图片点击防误弹 + LaTeX/Markdown 富渲染
+  {
+    const docText = [
+      "Hello world",
+      "![|center|240](assets/pasted-2.webp)",
+      "$$E = mc^2$$",
+      "Using $NDVI_{max}$ and $$\\frac{\\alpha}{\\beta} + \\sqrt{x} + \\binom{n}{k} + \\boxed{f'(x)}$$ with [Morz Docs](https://morz.app) and [[Alpine Valley]] plus ![fig](assets/fig1.png).",
+      "In deeply incised alpine gorges, valley-bottom moisture stress drives inverted vegetation zonation across subtropical and temperate mountain ranges, where sparse xerophytic shrublands transition upslope into closed montane forests and alpine meadows. Quantitative delineations relying on proximity to stream channels or fixed hydrothermal thresholds often fail to generalize across basins with contrasting base elevations, precipitation regimes, and radiation exposure.",
+    ].join("\n");
+    const HV = createMorzHost({
+      initialDoc: docText,
+      initialKv: { translateService: "bing", autoTranslate: true, enablePopup: true, protectMarkdown: true },
+    });
+    const prevInnerW = window.innerWidth;
+    const prevInnerH = window.innerHeight;
+    Object.defineProperty(window, "innerWidth", { value: 1200, configurable: true });
+    Object.defineProperty(window, "innerHeight", { value: 760, configurable: true });
+    try {
+      await plugin.activate(HV.ctx);
+      await flushMicrotasks();
+      const popup = window.document.querySelector(".mzt-popup");
+
+      // A) 点击图片 (.md-image / .morz-image-selected) 或自动划选图片/纯公式绝不弹出窗口
+      const imgStart = docText.indexOf("![|center|240]");
+      const imgEnd = imgStart + "![|center|240](assets/pasted-2.webp)".length;
+      HV.cmView.dom.classList.add("morz-image-selected");
+      HV.triggerCmSelection(imgStart, imgEnd);
+      await sleep(280);
+      check("v2.2.1 点击 Morz 图片（.morz-image-selected）不误弹翻译窗", Boolean(popup?.classList.contains("is-hidden")));
+      HV.cmView.dom.classList.remove("morz-image-selected");
+
+      // 即使无 .morz-image-selected 标记，纯图片与纯公式选区也不触发自动弹窗
+      HV.triggerCmSelection(imgStart, imgEnd);
+      await sleep(280);
+      check("v2.2.1 自动划选纯 Markdown 图片语法静默拦截不弹窗", Boolean(popup?.classList.contains("is-hidden")));
+
+      const mathStart = docText.indexOf("$$E = mc^2$$");
+      HV.triggerCmSelection(mathStart, mathStart + "$$E = mc^2$$".length);
+      await sleep(280);
+      check("v2.2.1 自动划选纯数学公式静默拦截不弹窗", Boolean(popup?.classList.contains("is-hidden")));
+
+      // B) 短句紧凑宽度 vs 长段落展宽宽度
+      HV.setSel(0, 11); // "Hello world"
+      await HV.runCommand("translate-selection");
+      await waitFor(() => popup && !popup.classList.contains("is-hidden") && !popup.querySelector(".mzt-spinner"));
+      const shortW = parseFloat(popup.style.width || "0");
+
+      const longStart = docText.indexOf("In deeply incised");
+      HV.setSel(longStart, docText.length);
+      await HV.runCommand("translate-selection");
+      await waitFor(() => {
+        const txt = popup.querySelector(".mzt-result")?.textContent || "";
+        return txt.length > 100;
+      });
+      const longW = parseFloat(popup.style.width || "0");
+      check(
+        "v2.2.1 弹窗尺寸分档自适应：短句精致紧凑，长段自动展宽不拉成细长条",
+        shortW > 0 && shortW <= 360 && longW >= 460 && longW > shortW + 100,
+        `shortW=${shortW}px, longW=${longW}px`
+      );
+
+      // C) 屏幕底部与右侧边缘严格防溢出（模拟贴近底边与右边的选区）
+      const origCoords = HV.cmView.coordsAtPos.bind(HV.cmView);
+      HV.cmView.coordsAtPos = () => ({ left: 1080, right: 1170, top: 710, bottom: 736 });
+      const origRect = popup.getBoundingClientRect.bind(popup);
+      popup.getBoundingClientRect = () => {
+        const w = parseFloat(popup.style.width) || 500;
+        const maxH = parseFloat(popup.style.maxHeight) || 320;
+        const h = Math.min(280, maxH);
+        const l = parseFloat(popup.style.left) || 0;
+        const t = parseFloat(popup.style.top) || 0;
+        return { left: l, top: t, right: l + w, bottom: t + h, width: w, height: h };
+      };
+      await HV.runCommand("translate-selection");
+      await sleep(40);
+      const clampLeft = parseFloat(popup.style.left || "0");
+      const clampTop = parseFloat(popup.style.top || "0");
+      const clampW = parseFloat(popup.style.width || "0");
+      const clampH = Math.min(280, parseFloat(popup.style.maxHeight || "320"));
+      check(
+        "v2.2.1 底部与右侧贴边选区弹窗自动上翻与左移，四边严格留在视口内",
+        clampLeft >= 10 && clampLeft + clampW <= 1190 && clampTop >= 10 && clampTop + clampH <= 750 && clampTop < 710,
+        `left=${clampLeft}, top=${clampTop}, w=${clampW}, h=${clampH}`
+      );
+      HV.cmView.coordsAtPos = origCoords;
+      popup.getBoundingClientRect = origRect;
+
+      // D) 含 LaTeX 公式、链接、双链与嵌入图片的混合译文富渲染（非乱码源码）
+      const richStart = docText.indexOf("Using $NDVI_{max}$");
+      const richEnd = docText.indexOf("\nIn deeply incised");
+      HV.setSel(richStart, richEnd);
+      await HV.runCommand("translate-selection");
+      await waitFor(() => Boolean(popup.querySelector(".mzt-math-frac")));
+      const hasInlineMath = Boolean(popup.querySelector(".mzt-math-inline sub.mzt-math-sub"));
+      const hasBlockFrac = Boolean(popup.querySelector(".mzt-math-block .mzt-math-frac"));
+      const hasSqrt = Boolean(popup.querySelector(".mzt-math-sqrt"));
+      const hasBinom = Boolean(popup.querySelector(".mzt-math-binom"));
+      const hasBoxed = Boolean(popup.querySelector(".mzt-math-boxed"));
+      const hasLink = Boolean(popup.querySelector("a.mzt-md-link"));
+      const hasWiki = Boolean(popup.querySelector(".mzt-wikilink"));
+      const hasImgPill = Boolean(popup.querySelector(".mzt-md-image-pill"));
+      const resultPlain = popup.querySelector(".mzt-result")?.textContent || "";
+      check(
+        "v2.2.1 译文富渲染：LaTeX 分式/根号/二项式/方框/上下标、链接、双链与图片占位均美观呈现",
+        hasInlineMath && hasBlockFrac && hasSqrt && hasBinom && hasBoxed && hasLink && hasWiki && hasImgPill && !resultPlain.includes("\\frac") && !resultPlain.includes("binom") && !resultPlain.includes("https://morz.app"),
+        JSON.stringify({ hasInlineMath, hasBlockFrac, hasSqrt, hasBinom, hasBoxed, hasLink, hasWiki, hasImgPill })
+      );
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: prevInnerW, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: prevInnerH, configurable: true });
+      HV.dispose();
+      await plugin.deactivate();
+    }
   }
 
   // =========================================================================

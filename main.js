@@ -1,4 +1,4 @@
-/* InkTrans (墨译) v2.2.0 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
+/* InkTrans (墨译) v2.2.1 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -2857,6 +2857,7 @@ function rfc3986Encode(str) {
 var text_exports = {};
 __export(text_exports, {
   chunkText: () => chunkText,
+  classifySelectionContent: () => classifySelectionContent,
   extractSingleWord: () => extractSingleWord,
   formatNoteInsertion: () => formatNoteInsertion,
   isSingleWord: () => isSingleWord,
@@ -3392,6 +3393,8 @@ function protectMarkdown(text, opts = {}) {
   }
   if (math) {
     out = out.replace(/(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$/g, (match) => makeToken(match));
+    out = out.replace(/(?<!\\)\\\[[\s\S]+?(?<!\\)\\\]/g, (match) => makeToken(match));
+    out = out.replace(/(?<!\\)\\\([^\n]+?(?<!\\)\\\)/g, (match) => makeToken(match));
     out = protectInlineMath(out, makeToken);
   }
   if (wikilinks) {
@@ -3399,9 +3402,17 @@ function protectMarkdown(text, opts = {}) {
   }
   if (links) {
     out = out.replace(
-      /(!?\[(?:[^\]\n\\]|\\.)*\])\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/g,
+      /!\[(?:[^\]\n\\]|\\.)*\]\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/g,
+      (match) => match.includes(`@@${prefix}`) ? match : makeToken(match)
+    );
+    out = out.replace(
+      /(\[(?:[^\]\n\\]|\\.)*\])\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/g,
       (match, label, urlPart) => {
         if (!urlPart || urlPart.includes(`@@${prefix}`)) return match;
+        const innerLabel = label.slice(1, -1).trim();
+        if (!innerLabel || /^(?:https?:\/\/|ftp:\/\/|mailto:|www\.)/i.test(innerLabel)) {
+          return makeToken(match);
+        }
         return `${label}(${makeToken(urlPart)})`;
       }
     );
@@ -3410,6 +3421,14 @@ function protectMarkdown(text, opts = {}) {
     out = out.replace(/<!--[\s\S]*?-->/g, (match) => makeToken(match));
     out = out.replace(/<https?:\/\/[^>\s]+>/gi, (match) => makeToken(match));
     out = out.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*?)?\s*\/?>/g, (match) => makeToken(match));
+  }
+  if (links) {
+    out = out.replace(/(?<![(\["'=@])https?:\/\/[^\s<>)\]"'`]+/gi, (match) => {
+      if (match.includes(`@@${prefix}`)) return match;
+      const clean = match.replace(/[.,;:!?。，；：！？]+$/, "");
+      const suffix = match.slice(clean.length);
+      return clean ? `${makeToken(clean)}${suffix}` : match;
+    });
   }
   return { text: out, tokens };
 }
@@ -3650,6 +3669,88 @@ function mergePdfLineBreaks(str) {
     out[out.length - 1] = `${prevTrim}${joiner}${trimmed}`;
   }
   return out.join("\n");
+}
+var PURE_MD_IMAGE_RE = /^!\[(?:[^\]\n\\]|\\.)*\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)$/;
+var PURE_REF_IMAGE_RE = /^!\[(?:[^\]\n\\]|\\.)*\]\[[^\]\n]*\]$/;
+var PURE_LINKED_IMAGE_RE = /^\[!\[(?:[^\]\n\\]|\\.)*\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)$/;
+var PURE_WIKI_EMBED_RE = /^!\[\[[^\]\n]+\]\]$/;
+var PURE_HTML_MEDIA_RE = /^(?:<img\b[^>]*\/?>|<video\b[\s\S]*?<\/video>|<audio\b[\s\S]*?<\/audio>|<iframe\b[\s\S]*?<\/iframe>|<svg\b[\s\S]*?<\/svg>|<br\s*\/?>|<hr\s*\/?>)$/i;
+var PURE_BLOCK_MATH_RE = /^(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\])$/;
+var PURE_INLINE_MATH_RE = /^(?:\$(?!\$)(?!\s)[^\n$]+?(?<!\s)\$|\\\([^\n]+?\\\))$/;
+var PURE_FENCED_CODE_RE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\1[ \t]*$/;
+var PURE_INLINE_CODE_RE = /^(`+)(?!`)(?:(?!\1)[^\n])+?\1$/;
+var PURE_URL_RE = /^(?:<(?:https?|ftp|mailto|file):\/\/[^>\s]+>|(?:https?|ftp|file):\/\/\S+|mailto:\S+|www\.\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/i;
+var PURE_PATH_RE = /^(?:[A-Za-z]:[\\/][^\s]+|\/(?:Users|home|var|etc|opt|tmp|mnt|Volumes)\/[^\s]+|\.{1,2}\/[^\s]+)$/;
+var PURE_HR_RE = /^(?:[-*_][ \t]*){3,}$/;
+var PURE_HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
+var PURE_TAG_LIST_RE = /^(?:#[\p{L}\p{N}_/-]+(?:[ \t]+|$))+$/u;
+var PURE_WIKI_LINK_RE = /^\[\[([^\]\n]+)\]\]$/;
+var PURE_MD_LINK_RE = /^\[((?:[^\]\n\\]|\\.)*)\]\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)$/;
+var MEDIA_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif|heic|mp4|webm|mov|mp3|wav|ogg|m4a|flac|pdf)$/i;
+function classifySelectionContent(raw, { splitChar = "" } = {}) {
+  const s = normalizeText(raw, { splitChar });
+  if (!s) {
+    return { translatable: false, kind: "empty", reason: "empty" };
+  }
+  const nonEmptyLines = s.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (nonEmptyLines.length > 0 && nonEmptyLines.every(
+    (l) => PURE_MD_IMAGE_RE.test(l) || PURE_REF_IMAGE_RE.test(l) || PURE_LINKED_IMAGE_RE.test(l) || PURE_WIKI_EMBED_RE.test(l) || PURE_HTML_MEDIA_RE.test(l)
+  )) {
+    return { translatable: false, kind: "image", reason: "image" };
+  }
+  if (PURE_HTML_MEDIA_RE.test(s)) {
+    return { translatable: false, kind: "image", reason: "image" };
+  }
+  if (PURE_BLOCK_MATH_RE.test(s) || PURE_INLINE_MATH_RE.test(s)) {
+    return { translatable: false, kind: "math", reason: "math" };
+  }
+  if (/^(`{3,}|~{3,})\s*(?:math|latex|tex)\b[^\n]*\n[\s\S]*?\n\1[ \t]*$/i.test(s)) {
+    return { translatable: false, kind: "math", reason: "math" };
+  }
+  if (PURE_FENCED_CODE_RE.test(s) || PURE_INLINE_CODE_RE.test(s)) {
+    return { translatable: false, kind: "code", reason: "code" };
+  }
+  if (nonEmptyLines.every((l) => PURE_URL_RE.test(l) || PURE_PATH_RE.test(l))) {
+    return { translatable: false, kind: "url", reason: "url" };
+  }
+  if (PURE_HR_RE.test(s) || PURE_HTML_COMMENT_RE.test(s) || PURE_TAG_LIST_RE.test(s)) {
+    return { translatable: false, kind: "symbol", reason: "symbol" };
+  }
+  const wikiM = s.match(PURE_WIKI_LINK_RE);
+  if (wikiM) {
+    const inner = wikiM[1].trim();
+    const pipeIdx = inner.indexOf("|");
+    const visible = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : inner).trim();
+    if (!visible || visible.startsWith("#") || MEDIA_EXT_RE.test(inner.split("|")[0].trim()) || /^\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?$/.test(visible) || !/\p{L}/u.test(visible)) {
+      return { translatable: false, kind: "wikilink", reason: "wikilink" };
+    }
+    return { translatable: true, kind: "link" };
+  }
+  const linkM = s.match(PURE_MD_LINK_RE);
+  if (linkM) {
+    const label = linkM[1].trim();
+    if (!label || PURE_URL_RE.test(label) || PURE_PATH_RE.test(label) || !/\p{L}/u.test(label)) {
+      return { translatable: false, kind: "url", reason: "url" };
+    }
+    return { translatable: true, kind: "link" };
+  }
+  const { text: protectedStr, tokens } = protectMarkdown(s);
+  const residual = protectedStr.replace(/@@MZT[A-Z0-9_]*\d+@@/g, " ").replace(/\[((?:[^\]\n\\]|\\.)*)\]\(\s*\)/g, "$1");
+  if (!/\p{L}/u.test(residual)) {
+    const hasImg = tokens.some((t) => /^!\[/.test(t.raw) || /^<img\b/i.test(t.raw));
+    if (hasImg) return { translatable: false, kind: "image", reason: "image" };
+    const hasMath = tokens.some((t) => /^\$/.test(t.raw));
+    if (hasMath) return { translatable: false, kind: "math", reason: "math" };
+    const hasCode = tokens.some((t) => /^[`~]/.test(t.raw));
+    if (hasCode) return { translatable: false, kind: "code", reason: "code" };
+    const hasUrl = tokens.some((t) => /^(?:https?:\/\/|<https?:\/\/)/i.test(t.raw));
+    if (hasUrl) return { translatable: false, kind: "url", reason: "url" };
+    return { translatable: false, kind: "symbol", reason: "symbol" };
+  }
+  return {
+    translatable: true,
+    kind: tokens.length > 0 ? "mixed" : "text"
+  };
 }
 
 // src/core/i18n.js
@@ -4329,6 +4430,11 @@ var DICT = {
   "btn.exportHistory": ["导出笔记", "Export"],
   "btn.exportHistoryTip": ["将当前历史记录导出为 Markdown 笔记", "Export translation history as a Markdown note"],
   "msg.historyExported": ["已导出 {count} 条记录至 {path}", "Exported {count} entries to {path}"],
+  "msg.skipImage": ["选中内容为图片或媒体嵌入，无需翻译", "Selected content is an image or media embed"],
+  "msg.skipMath": ["选中内容为纯数学公式，无需翻译", "Selected content is a math formula"],
+  "msg.skipUrl": ["选中内容为链接或文件路径，无需翻译", "Selected content is a URL or file path"],
+  "msg.skipWikilink": ["选中内容为内部双链引用，无需翻译", "Selected content is an internal link reference"],
+  "msg.skipNonText": ["选中内容不含可翻译文本", "Selection has no translatable text"],
   "err.noTestAction": ["测试功能尚未就绪", "Test handler is not available"],
   "err.cancelled": ["翻译已取消", "Translation cancelled"],
   "err.unknown": ["未知错误", "Unknown error"]
@@ -15051,7 +15157,1184 @@ __export(dom_exports, {
   renderTaskResultContent: () => renderTaskResultContent,
   svgIcon: () => svgIcon
 });
+
+// src/ui/rich.js
+var LATEX_SYMBOLS = {
+  // 希腊字母（小写）
+  alpha: "α",
+  beta: "β",
+  gamma: "γ",
+  delta: "δ",
+  epsilon: "ϵ",
+  varepsilon: "ε",
+  zeta: "ζ",
+  eta: "η",
+  theta: "θ",
+  vartheta: "ϑ",
+  iota: "ι",
+  kappa: "κ",
+  lambda: "λ",
+  mu: "μ",
+  nu: "ν",
+  xi: "ξ",
+  pi: "π",
+  varpi: "ϖ",
+  rho: "ρ",
+  varrho: "ϱ",
+  sigma: "σ",
+  varsigma: "ς",
+  tau: "τ",
+  upsilon: "υ",
+  phi: "ϕ",
+  varphi: "φ",
+  chi: "χ",
+  psi: "ψ",
+  omega: "ω",
+  // 希腊字母（大写）
+  Gamma: "Γ",
+  Delta: "Δ",
+  Theta: "Θ",
+  Lambda: "Λ",
+  Xi: "Ξ",
+  Pi: "Π",
+  Sigma: "Σ",
+  Upsilon: "Υ",
+  Phi: "Φ",
+  Psi: "Ψ",
+  Omega: "Ω",
+  // 运算符、关系符与逻辑集合符号
+  pm: "±",
+  mp: "∓",
+  times: "×",
+  div: "÷",
+  cdot: "·",
+  ast: "∗",
+  star: "⋆",
+  circ: "∘",
+  bullet: "•",
+  oplus: "⊕",
+  otimes: "⊗",
+  odot: "⊙",
+  le: "≤",
+  leq: "≤",
+  leqslant: "≤",
+  ge: "≥",
+  geq: "≥",
+  geqslant: "≥",
+  ne: "≠",
+  neq: "≠",
+  approx: "≈",
+  sim: "∼",
+  simeq: "≃",
+  cong: "≅",
+  equiv: "≡",
+  propto: "∝",
+  ll: "≪",
+  gg: "≫",
+  infty: "∞",
+  partial: "∂",
+  nabla: "∇",
+  sum: "∑",
+  prod: "∏",
+  coprod: "∐",
+  int: "∫",
+  iint: "∬",
+  iiint: "∭",
+  oint: "∮",
+  to: "→",
+  rightarrow: "→",
+  longrightarrow: "⟶",
+  leftarrow: "←",
+  longleftarrow: "⟵",
+  leftrightarrow: "↔",
+  longleftrightarrow: "⟷",
+  Rightarrow: "⇒",
+  Longrightarrow: "⟹",
+  Leftarrow: "⇐",
+  Leftrightarrow: "⇔",
+  iff: "⇔",
+  implies: "⇒",
+  mapsto: "↦",
+  uparrow: "↑",
+  downarrow: "↓",
+  in: "∈",
+  notin: "∉",
+  ni: "∋",
+  subset: "⊂",
+  subseteq: "⊆",
+  supset: "⊃",
+  supseteq: "⊇",
+  cup: "∪",
+  cap: "∩",
+  bigcup: "⋃",
+  bigcap: "⋂",
+  setminus: "∖",
+  emptyset: "∅",
+  varnothing: "∅",
+  forall: "∀",
+  exists: "∃",
+  nexists: "∄",
+  neg: "¬",
+  lnot: "¬",
+  land: "∧",
+  wedge: "∧",
+  lor: "∨",
+  vee: "∨",
+  therefore: "∴",
+  because: "∵",
+  perp: "⊥",
+  parallel: "∥",
+  angle: "∠",
+  triangle: "△",
+  degree: "°",
+  prime: "′",
+  dots: "…",
+  ldots: "…",
+  cdots: "⋯",
+  vdots: "⋮",
+  ddots: "⋱",
+  hbar: "ℏ",
+  ell: "ℓ",
+  Re: "ℜ",
+  Im: "ℑ",
+  aleph: "ℵ",
+  wp: "℘",
+  dagger: "†",
+  ddagger: "‡",
+  langle: "⟨",
+  rangle: "⟩",
+  lceil: "⌈",
+  rceil: "⌉",
+  lfloor: "⌊",
+  rfloor: "⌋",
+  vert: "|",
+  Vert: "‖",
+  mid: "|",
+  quad: " ",
+  qquad: "  ",
+  enspace: " ",
+  thinspace: " "
+};
+var BLACKBOARD_MAP = {
+  A: "𝔸",
+  B: "𝔹",
+  C: "ℂ",
+  D: "𝔻",
+  E: "𝔼",
+  F: "𝔽",
+  G: "𝔾",
+  H: "ℍ",
+  I: "𝕀",
+  J: "𝕁",
+  K: "𝕂",
+  L: "𝕃",
+  M: "𝕄",
+  N: "ℕ",
+  O: "𝕆",
+  P: "ℙ",
+  Q: "ℚ",
+  R: "ℝ",
+  S: "𝕊",
+  T: "𝕋",
+  U: "𝕌",
+  V: "𝕍",
+  W: "𝕎",
+  X: "𝕏",
+  Y: "𝕐",
+  Z: "ℤ"
+};
+var MATH_FUNCTIONS = /* @__PURE__ */ new Set([
+  "sin",
+  "cos",
+  "tan",
+  "cot",
+  "sec",
+  "csc",
+  "arcsin",
+  "arccos",
+  "arctan",
+  "sinh",
+  "cosh",
+  "tanh",
+  "log",
+  "ln",
+  "lg",
+  "exp",
+  "lim",
+  "limsup",
+  "liminf",
+  "max",
+  "min",
+  "sup",
+  "inf",
+  "arg",
+  "argmin",
+  "argmax",
+  "det",
+  "dim",
+  "gcd",
+  "hom",
+  "ker",
+  "Pr",
+  "deg",
+  "mod",
+  "bmod",
+  "pmod"
+]);
+var IGNORED_MATH_CMDS = /* @__PURE__ */ new Set([
+  "left",
+  "right",
+  "middle",
+  "big",
+  "Big",
+  "bigg",
+  "Bigg",
+  "bigl",
+  "bigr",
+  "Bigl",
+  "Bigr",
+  "biggl",
+  "biggr",
+  "Biggl",
+  "Biggr",
+  "limits",
+  "nolimits",
+  "displaystyle",
+  "textstyle",
+  "scriptstyle",
+  "scriptscriptstyle",
+  "nonumber",
+  "notag",
+  "label"
+]);
+var COMBINING_ACCENTS = {
+  hat: "̂",
+  widehat: "̂",
+  bar: "̄",
+  tilde: "̃",
+  widetilde: "̃",
+  vec: "⃗",
+  dot: "̇",
+  ddot: "̈",
+  acute: "́",
+  grave: "̀",
+  check: "̌",
+  breve: "̆"
+};
+function makeNode(tag, className, text) {
+  const n = document.createElement(tag);
+  if (className) n.className = className;
+  if (text !== void 0 && text !== null) n.textContent = String(text);
+  return n;
+}
+function skipWs(src, pos) {
+  let i = pos;
+  while (i < src.length && (src[i] === " " || src[i] === "	" || src[i] === "\n" || src[i] === "\r")) {
+    i++;
+  }
+  return i;
+}
+function readBracedGroup(src, pos) {
+  let i = skipWs(src, pos);
+  if (i >= src.length) return { content: "", next: i };
+  if (src[i] === "{") {
+    let depth = 1;
+    let j = i + 1;
+    while (j < src.length && depth > 0) {
+      if (src[j] === "\\" && j + 1 < src.length) {
+        j += 2;
+        continue;
+      }
+      if (src[j] === "{") depth++;
+      else if (src[j] === "}") depth--;
+      j++;
+    }
+    const content = depth === 0 ? src.slice(i + 1, j - 1) : src.slice(i + 1);
+    return { content, next: j };
+  }
+  if (src[i] === "\\") {
+    const m = src.slice(i + 1).match(/^[A-Za-z]+|./);
+    if (m) {
+      return { content: `\\${m[0]}`, next: i + 1 + m[0].length };
+    }
+  }
+  return { content: src[i], next: i + 1 };
+}
+function readOptionalBracket(src, pos) {
+  const i = skipWs(src, pos);
+  if (i >= src.length || src[i] !== "[") return null;
+  let depth = 1;
+  let j = i + 1;
+  while (j < src.length && depth > 0) {
+    if (src[j] === "\\" && j + 1 < src.length) {
+      j += 2;
+      continue;
+    }
+    if (src[j] === "[") depth++;
+    else if (src[j] === "]") depth--;
+    j++;
+  }
+  if (depth === 0) {
+    return { content: src.slice(i + 1, j - 1), next: j };
+  }
+  return null;
+}
+function parseMathEnvironment(src, startIdx, envName) {
+  const endTag = `\\end{${envName}}`;
+  const endPos = src.indexOf(endTag, startIdx);
+  if (endPos < 0) return null;
+  const body = src.slice(startIdx, endPos).trim();
+  const next = endPos + endTag.length;
+  const wrap = makeNode("span", "mzt-math-env");
+  const lower = envName.toLowerCase();
+  const leftDelim = envName === "Bmatrix" ? "{" : envName === "Vmatrix" ? "‖" : lower === "pmatrix" ? "(" : lower === "bmatrix" ? "[" : lower === "vmatrix" ? "|" : lower === "cases" ? "{" : "";
+  const rightDelim = envName === "Bmatrix" ? "}" : envName === "Vmatrix" ? "‖" : lower === "pmatrix" ? ")" : lower === "bmatrix" ? "]" : lower === "vmatrix" ? "|" : "";
+  if (leftDelim) wrap.appendChild(makeNode("span", "mzt-math-delim", leftDelim));
+  const grid = makeNode("span", "mzt-math-grid");
+  const rows = body.split(/\\\\(?:\[[^\]]*\])?/);
+  for (const rowStr of rows) {
+    const trimmedRow = rowStr.trim();
+    if (!trimmedRow) continue;
+    const rowEl = makeNode("span", "mzt-math-grid-row");
+    const cells = trimmedRow.split("&");
+    for (const cellStr of cells) {
+      const cellEl = makeNode("span", "mzt-math-grid-cell");
+      cellEl.appendChild(renderLatexFragment(cellStr.trim()));
+      rowEl.appendChild(cellEl);
+    }
+    grid.appendChild(rowEl);
+  }
+  wrap.appendChild(grid);
+  if (rightDelim) wrap.appendChild(makeNode("span", "mzt-math-delim", rightDelim));
+  return { node: wrap, next };
+}
+var UPRIGHT_SUB_WORDS = /* @__PURE__ */ new Set([
+  "max",
+  "min",
+  "avg",
+  "mean",
+  "med",
+  "std",
+  "var",
+  "sum",
+  "tot",
+  "total",
+  "obs",
+  "sim",
+  "mod",
+  "est",
+  "pred",
+  "ref",
+  "opt",
+  "eff",
+  "net",
+  "all",
+  "in",
+  "out",
+  "up",
+  "down",
+  "top",
+  "bot",
+  "left",
+  "right",
+  "new",
+  "old",
+  "init",
+  "end",
+  "start",
+  "err",
+  "res",
+  "val",
+  "true",
+  "false"
+]);
+var BIG_LIMIT_OPS = /* @__PURE__ */ new Set(["sum", "prod", "coprod", "bigcup", "bigcap", "lim", "limsup", "liminf", "sup", "inf", "max", "min", "arg", "argmin", "argmax"]);
+function makeSqrtSvg() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 12 24");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "mzt-math-rad-svg");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M 1 13.5 L 3.4 12.2 L 6.2 21.8 L 11.4 1.2 L 12 1.2");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.45");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.appendChild(path);
+  return svg;
+}
+function renderLatexFragment(tex, depth = 0, ctxOpts = {}) {
+  const frag = document.createDocumentFragment();
+  const src = String(tex ?? "");
+  const displayMode = Boolean(ctxOpts?.display);
+  const inScript = Boolean(ctxOpts?.inScript);
+  if (!src || depth > 10) {
+    if (src) frag.appendChild(document.createTextNode(src));
+    return frag;
+  }
+  let i = 0;
+  const n = src.length;
+  const readAdjacentScripts = (pos) => {
+    let cur = pos;
+    let subExpr = null;
+    let supExpr = null;
+    while (cur < n && (src[cur] === "^" || src[cur] === "_")) {
+      const kind = src[cur];
+      const grp = readBracedGroup(src, cur + 1);
+      if (kind === "^") supExpr = grp.content;
+      else subExpr = grp.content;
+      cur = grp.next;
+    }
+    return { subExpr, supExpr, next: cur };
+  };
+  const appendScriptAtom = (subExpr, supExpr) => {
+    if (subExpr !== null && supExpr !== null) {
+      const pair = makeNode("span", "mzt-math-scripts");
+      const supEl = makeNode("sup", "mzt-math-sup");
+      supEl.appendChild(renderLatexFragment(supExpr, depth + 1, { inScript: true }));
+      const subEl = makeNode("sub", "mzt-math-sub");
+      subEl.appendChild(renderLatexFragment(subExpr, depth + 1, { inScript: true }));
+      pair.append(supEl, subEl);
+      frag.appendChild(pair);
+    } else if (supExpr !== null) {
+      const supEl = makeNode("sup", "mzt-math-sup");
+      supEl.appendChild(renderLatexFragment(supExpr, depth + 1, { inScript: true }));
+      frag.appendChild(supEl);
+    } else if (subExpr !== null) {
+      const subEl = makeNode("sub", "mzt-math-sub");
+      subEl.appendChild(renderLatexFragment(subExpr, depth + 1, { inScript: true }));
+      frag.appendChild(subEl);
+    }
+  };
+  while (i < n) {
+    const ch = src[i];
+    if (ch === "\\") {
+      if (i + 1 >= n) break;
+      const nextCh = src[i + 1];
+      if (nextCh === "\\") {
+        frag.appendChild(document.createElement("br"));
+        i += 2;
+        const optBr = readOptionalBracket(src, i);
+        if (optBr) i = optBr.next;
+        continue;
+      }
+      if (!/[A-Za-z]/.test(nextCh)) {
+        if (nextCh === "," || nextCh === ":" || nextCh === ";") {
+          frag.appendChild(document.createTextNode(" "));
+        } else if (nextCh === "!") {
+        } else if (nextCh === " ") {
+          frag.appendChild(document.createTextNode(" "));
+        } else {
+          frag.appendChild(document.createTextNode(nextCh));
+        }
+        i += 2;
+        continue;
+      }
+      const cmdMatch = src.slice(i + 1).match(/^[A-Za-z]+/);
+      const cmd = cmdMatch ? cmdMatch[0] : "";
+      i += 1 + cmd.length;
+      if (IGNORED_MATH_CMDS.has(cmd)) {
+        if ((cmd === "left" || cmd === "right") && src[i] === ".") {
+          i++;
+        }
+        continue;
+      }
+      if (cmd === "begin") {
+        const grp = readBracedGroup(src, i);
+        const envParsed = parseMathEnvironment(src, grp.next, grp.content.trim());
+        if (envParsed) {
+          frag.appendChild(envParsed.node);
+          i = envParsed.next;
+          continue;
+        }
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac" || cmd === "cfrac") {
+        const num = readBracedGroup(src, i);
+        const den = readBracedGroup(src, num.next);
+        const fracEl = makeNode("span", "mzt-math-frac");
+        const numEl = makeNode("span", "mzt-math-num");
+        numEl.appendChild(renderLatexFragment(num.content, depth + 1));
+        const denEl = makeNode("span", "mzt-math-den");
+        denEl.appendChild(renderLatexFragment(den.content, depth + 1));
+        fracEl.append(numEl, denEl);
+        frag.appendChild(fracEl);
+        i = den.next;
+        continue;
+      }
+      if (cmd === "sqrt") {
+        const optRoot = readOptionalBracket(src, i);
+        const argStart = optRoot ? optRoot.next : i;
+        const body = readBracedGroup(src, argStart);
+        const wrap = makeNode("span", "mzt-math-sqrt");
+        if (optRoot && optRoot.content.trim()) {
+          const rootEl = makeNode("sup", "mzt-math-root");
+          rootEl.appendChild(renderLatexFragment(optRoot.content.trim(), depth + 1, { inScript: true }));
+          wrap.appendChild(rootEl);
+        }
+        wrap.appendChild(makeSqrtSvg());
+        const inner = makeNode("span", "mzt-math-radicand");
+        inner.appendChild(renderLatexFragment(body.content, depth + 1));
+        wrap.appendChild(inner);
+        frag.appendChild(wrap);
+        i = body.next;
+        continue;
+      }
+      if (cmd === "text" || cmd === "textrm" || cmd === "mathrm" || cmd === "operatorname" || cmd === "mbox" || cmd === "rm") {
+        if (cmd === "operatorname" && src[i] === "*") i++;
+        const grp = readBracedGroup(src, i);
+        const sp = makeNode("span", "mzt-math-rm");
+        if (cmd === "text" || cmd === "textrm" || cmd === "mbox") {
+          sp.textContent = grp.content;
+        } else {
+          sp.appendChild(renderLatexFragment(grp.content, depth + 1));
+        }
+        frag.appendChild(sp);
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "binom" || cmd === "dbinom" || cmd === "tbinom") {
+        const top = readBracedGroup(src, i);
+        const bot = readBracedGroup(src, top.next);
+        const wrap = makeNode("span", "mzt-math-env mzt-math-binom");
+        wrap.appendChild(makeNode("span", "mzt-math-delim", "("));
+        const col = makeNode("span", "mzt-math-frac");
+        const topEl = makeNode("span", "mzt-math-binom-top");
+        topEl.appendChild(renderLatexFragment(top.content, depth + 1));
+        const botEl = makeNode("span", "mzt-math-binom-bot");
+        botEl.appendChild(renderLatexFragment(bot.content, depth + 1));
+        col.append(topEl, botEl);
+        wrap.appendChild(col);
+        wrap.appendChild(makeNode("span", "mzt-math-delim", ")"));
+        frag.appendChild(wrap);
+        i = bot.next;
+        continue;
+      }
+      if (cmd === "overset" || cmd === "underset" || cmd === "stackrel") {
+        const mod = readBracedGroup(src, i);
+        const base = readBracedGroup(src, mod.next);
+        const stack = makeNode("span", "mzt-math-stack");
+        const modEl = makeNode("span", "mzt-math-stack-mod");
+        modEl.appendChild(renderLatexFragment(mod.content, depth + 1));
+        const baseEl = makeNode("span", "mzt-math-stack-base");
+        baseEl.appendChild(renderLatexFragment(base.content, depth + 1));
+        if (cmd === "underset") stack.append(baseEl, modEl);
+        else stack.append(modEl, baseEl);
+        frag.appendChild(stack);
+        i = base.next;
+        continue;
+      }
+      if (cmd === "boxed") {
+        const grp = readBracedGroup(src, i);
+        const box = makeNode("span", "mzt-math-boxed");
+        box.appendChild(renderLatexFragment(grp.content, depth + 1));
+        frag.appendChild(box);
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "tag") {
+        if (src[i] === "*") i++;
+        const grp = readBracedGroup(src, i);
+        frag.appendChild(makeNode("span", "mzt-math-tag", `(${grp.content.trim()})`));
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "hspace" || cmd === "vspace" || cmd === "phantom" || cmd === "hphantom" || cmd === "vphantom") {
+        if (src[i] === "*") i++;
+        const grp = readBracedGroup(src, i);
+        if (cmd === "hspace") frag.appendChild(document.createTextNode(" "));
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "mathbf" || cmd === "boldsymbol" || cmd === "bm" || cmd === "textbf") {
+        const grp = readBracedGroup(src, i);
+        const st = makeNode("strong", "mzt-math-bf");
+        st.appendChild(renderLatexFragment(grp.content, depth + 1));
+        frag.appendChild(st);
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "mathbb") {
+        const grp = readBracedGroup(src, i);
+        const mapped = grp.content.split("").map((c) => BLACKBOARD_MAP[c] || c).join("");
+        frag.appendChild(makeNode("span", "mzt-math-bb", mapped));
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "mathcal" || cmd === "mathscr" || cmd === "mathit" || cmd === "mathsf" || cmd === "mathtt") {
+        const grp = readBracedGroup(src, i);
+        const sp = makeNode("span", `mzt-math-${cmd.slice(4)}`);
+        sp.appendChild(renderLatexFragment(grp.content, depth + 1));
+        frag.appendChild(sp);
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "overline" || cmd === "underline") {
+        const grp = readBracedGroup(src, i);
+        const sp = makeNode("span", cmd === "overline" ? "mzt-math-over" : "mzt-math-under");
+        sp.appendChild(renderLatexFragment(grp.content, depth + 1));
+        frag.appendChild(sp);
+        i = grp.next;
+        continue;
+      }
+      if (COMBINING_ACCENTS[cmd]) {
+        const grp = readBracedGroup(src, i);
+        const rawArg = grp.content.trim();
+        if (rawArg.length === 1 && /[A-Za-z]/.test(rawArg)) {
+          frag.appendChild(makeNode("span", "mzt-math-var", rawArg + COMBINING_ACCENTS[cmd]));
+        } else {
+          const sp = makeNode("span", cmd === "bar" ? "mzt-math-over" : "mzt-math-accent");
+          sp.appendChild(renderLatexFragment(rawArg, depth + 1));
+          frag.appendChild(sp);
+        }
+        i = grp.next;
+        continue;
+      }
+      if (cmd === "textcolor") {
+        const cGrp = readBracedGroup(src, i);
+        const tGrp = readBracedGroup(src, cGrp.next);
+        frag.appendChild(renderLatexFragment(tGrp.content, depth + 1));
+        i = tGrp.next;
+        continue;
+      }
+      if (cmd === "color") {
+        const cGrp = readBracedGroup(src, i);
+        i = cGrp.next;
+        continue;
+      }
+      if (MATH_FUNCTIONS.has(cmd)) {
+        if (displayMode && BIG_LIMIT_OPS.has(cmd)) {
+          const sc = readAdjacentScripts(skipWs(src, i));
+          if (sc.subExpr !== null || sc.supExpr !== null) {
+            const limWrap = makeNode("span", "mzt-math-limits");
+            if (sc.supExpr !== null) {
+              const topEl = makeNode("span", "mzt-math-limit-top");
+              topEl.appendChild(renderLatexFragment(sc.supExpr, depth + 1, { inScript: true }));
+              limWrap.appendChild(topEl);
+            }
+            limWrap.appendChild(makeNode("span", "mzt-math-fn", cmd));
+            if (sc.subExpr !== null) {
+              const botEl = makeNode("span", "mzt-math-limit-bot");
+              botEl.appendChild(renderLatexFragment(sc.subExpr, depth + 1, { inScript: true }));
+              limWrap.appendChild(botEl);
+            }
+            frag.appendChild(limWrap);
+            i = sc.next;
+            continue;
+          }
+        }
+        frag.appendChild(makeNode("span", "mzt-math-fn", cmd));
+        continue;
+      }
+      if (LATEX_SYMBOLS[cmd]) {
+        const sym = LATEX_SYMBOLS[cmd];
+        const isBigOp = cmd === "sum" || cmd === "prod" || cmd === "coprod" || cmd === "int" || cmd === "iint" || cmd === "oint" || cmd === "bigcup" || cmd === "bigcap";
+        if (displayMode && BIG_LIMIT_OPS.has(cmd)) {
+          const sc = readAdjacentScripts(skipWs(src, i));
+          if (sc.subExpr !== null || sc.supExpr !== null) {
+            const limWrap = makeNode("span", "mzt-math-limits");
+            if (sc.supExpr !== null) {
+              const topEl = makeNode("span", "mzt-math-limit-top");
+              topEl.appendChild(renderLatexFragment(sc.supExpr, depth + 1, { inScript: true }));
+              limWrap.appendChild(topEl);
+            }
+            limWrap.appendChild(makeNode("span", "mzt-math-bigop", sym));
+            if (sc.subExpr !== null) {
+              const botEl = makeNode("span", "mzt-math-limit-bot");
+              botEl.appendChild(renderLatexFragment(sc.subExpr, depth + 1, { inScript: true }));
+              limWrap.appendChild(botEl);
+            }
+            frag.appendChild(limWrap);
+            i = sc.next;
+            continue;
+          }
+        }
+        frag.appendChild(makeNode("span", isBigOp ? "mzt-math-bigop" : "mzt-math-op", sym));
+        continue;
+      }
+      frag.appendChild(makeNode("span", "mzt-math-rm", cmd));
+      continue;
+    }
+    if (ch === "^" || ch === "_") {
+      let subExpr = null;
+      let supExpr = null;
+      while (i < n && (src[i] === "^" || src[i] === "_")) {
+        const kind = src[i];
+        const grp = readBracedGroup(src, i + 1);
+        if (kind === "^") supExpr = grp.content;
+        else subExpr = grp.content;
+        i = grp.next;
+      }
+      appendScriptAtom(subExpr, supExpr);
+      continue;
+    }
+    if (ch === "{") {
+      const grp = readBracedGroup(src, i);
+      frag.appendChild(renderLatexFragment(grp.content, depth + 1));
+      i = grp.next;
+      continue;
+    }
+    if (ch === "}") {
+      i++;
+      continue;
+    }
+    if (ch === " " || ch === "	" || ch === "\n" || ch === "\r") {
+      i = skipWs(src, i);
+      continue;
+    }
+    if (ch === "=" || ch === "+" || ch === "-" || ch === "<" || ch === ">") {
+      const disp = ch === "-" ? "−" : ch;
+      frag.appendChild(makeNode("span", "mzt-math-bin", disp));
+      i++;
+      continue;
+    }
+    if (ch === "," || ch === ";") {
+      frag.appendChild(document.createTextNode(`${ch} `));
+      i++;
+      continue;
+    }
+    if (ch === "~") {
+      frag.appendChild(document.createTextNode(" "));
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      frag.appendChild(document.createTextNode("′"));
+      i++;
+      continue;
+    }
+    if (/[0-9.]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[0-9.]/.test(src[j])) j++;
+      frag.appendChild(makeNode("span", "mzt-math-num-lit", src.slice(i, j)));
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z]/.test(ch)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z]/.test(src[j])) j++;
+      const word = src.slice(i, j);
+      const isUpright = word.length >= 3 && /^[A-Z]+$/.test(word) || inScript && UPRIGHT_SUB_WORDS.has(word.toLowerCase());
+      const cls = isUpright ? "mzt-math-rm" : "mzt-math-var";
+      frag.appendChild(makeNode("span", cls, word));
+      i = j;
+      continue;
+    }
+    frag.appendChild(document.createTextNode(ch));
+    i++;
+  }
+  return frag;
+}
+function tryEnhanceWithHostMath(targetEl, tex, display, onAsyncLayout) {
+  try {
+    const win = typeof globalThis.window !== "undefined" ? globalThis.window : null;
+    const hostRenderMath = win?.__cmModules?.obsidian?.renderMath;
+    if (typeof hostRenderMath !== "function") return;
+    const probe = document.createElement(display ? "div" : "span");
+    hostRenderMath(tex, probe, Boolean(display));
+    const finish = win?.__cmModules?.obsidian?.finishRenderMath;
+    const applyIfReady = () => {
+      if (!targetEl.isConnected) return;
+      if (probe.classList.contains("math-error")) return;
+      const svg = probe.querySelector("mjx-container, svg, .katex, math");
+      if (!svg) return;
+      targetEl.textContent = "";
+      while (probe.firstChild) {
+        targetEl.appendChild(probe.firstChild);
+      }
+      targetEl.classList.add("is-host-math");
+      onAsyncLayout?.();
+    };
+    if (typeof finish === "function") {
+      Promise.resolve(finish()).then(applyIfReady).catch(() => {
+      });
+    } else {
+      setTimeout(applyIfReady, 120);
+    }
+  } catch {
+  }
+}
+function createMathElement(tex, display, { onAsyncLayout } = {}) {
+  const cleanTex = String(tex || "").trim();
+  const node = makeNode(display ? "div" : "span", display ? "mzt-math-block" : "mzt-math-inline");
+  node.dataset.math = cleanTex;
+  node.title = display ? `$$${cleanTex}$$` : `$${cleanTex}$`;
+  const innerFrag = renderLatexFragment(cleanTex, 0, { display });
+  if (display) {
+    const line = makeNode("span", "mzt-math-display-line");
+    line.appendChild(innerFrag);
+    node.appendChild(line);
+  } else {
+    node.appendChild(innerFrag);
+    if (node.querySelector(".mzt-math-frac, .mzt-math-env, .mzt-math-stack, .mzt-math-sqrt, .mzt-math-limits")) {
+      node.classList.add("has-tall");
+    }
+  }
+  tryEnhanceWithHostMath(node, cleanTex, display, onAsyncLayout);
+  return node;
+}
+function extractImageBadgeLabel(altRaw, targetRaw) {
+  const altClean = String(altRaw || "").split("|")[0].trim();
+  if (altClean && !/^(?:center|left|right|\d+(?:x\d+)?)$/i.test(altClean)) {
+    return altClean.length > 26 ? `${altClean.slice(0, 25)}…` : altClean;
+  }
+  const t = String(targetRaw || "").split("|")[0].trim().split(/[\\/]/).pop();
+  if (t && t.length <= 28) return t;
+  return "";
+}
 var SVG_NS = "http://www.w3.org/2000/svg";
+function makeImageSvg() {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.9");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("class", "mzt-md-image-icon");
+  const rect = document.createElementNS(SVG_NS, "rect");
+  rect.setAttribute("x", "3");
+  rect.setAttribute("y", "3");
+  rect.setAttribute("width", "18");
+  rect.setAttribute("height", "18");
+  rect.setAttribute("rx", "2");
+  const c = document.createElementNS(SVG_NS, "circle");
+  c.setAttribute("cx", "9");
+  c.setAttribute("cy", "9");
+  c.setAttribute("r", "1.6");
+  const p = document.createElementNS(SVG_NS, "path");
+  p.setAttribute("d", "m21 15-4.5-4.5a2 2 0 0 0-2.8 0L6 18");
+  svg.append(rect, c, p);
+  return svg;
+}
+function makeImagePill(altRaw, targetRaw, rawSource, isZh) {
+  const label = extractImageBadgeLabel(altRaw, targetRaw);
+  const pill = makeNode("span", "mzt-md-image-pill");
+  pill.title = rawSource || targetRaw || "";
+  pill.appendChild(makeImageSvg());
+  pill.appendChild(
+    makeNode(
+      "span",
+      "mzt-md-image-text",
+      label ? isZh ? `图片：${label}` : `Image: ${label}` : isZh ? "图片" : "Image"
+    )
+  );
+  return pill;
+}
+function isSafeExternalUrl(url) {
+  const s = String(url || "").trim();
+  return /^https?:\/\/\S+$/i.test(s) || /^mailto:[^\s]+$/i.test(s);
+}
+function makeLinkNode(labelText, url, renderInner) {
+  const cleanUrl = String(url || "").trim();
+  const safe = isSafeExternalUrl(cleanUrl);
+  const node = document.createElement(safe ? "a" : "span");
+  node.className = "mzt-md-link";
+  node.title = cleanUrl;
+  if (safe) {
+    node.href = cleanUrl;
+    node.target = "_blank";
+    node.rel = "noopener noreferrer";
+    node.addEventListener("dblclick", (e) => e.stopPropagation());
+  }
+  if (typeof renderInner === "function") {
+    node.appendChild(renderInner(labelText));
+  } else {
+    node.textContent = labelText;
+  }
+  return node;
+}
+function findInlineMathClose(src, startDollar) {
+  const n = src.length;
+  const next = startDollar + 1 < n ? src[startDollar + 1] : "";
+  if (!next || next === "$" || next === "\n" || next === " " || next === "	") return -1;
+  let j = startDollar + 1;
+  while (j < n && src[j] !== "\n") {
+    if (src[j] === "\\" && j + 1 < n) {
+      j += 2;
+      continue;
+    }
+    if (src[j] === "$") {
+      const before = src[j - 1];
+      const after = j + 1 < n ? src[j + 1] : "";
+      if (before !== " " && before !== "	" && !(after >= "0" && after <= "9")) {
+        return j;
+      }
+      return -1;
+    }
+    j++;
+  }
+  return -1;
+}
+function renderInlineMarkdown(str, opts = {}, depth = 0) {
+  const frag = document.createDocumentFragment();
+  const src = String(str ?? "");
+  if (!src || depth > 5) {
+    if (src) frag.appendChild(document.createTextNode(src));
+    return frag;
+  }
+  const isZh = opts.isZh !== false;
+  let i = 0;
+  let textBuf = "";
+  const n = src.length;
+  const flushText = () => {
+    if (textBuf) {
+      frag.appendChild(document.createTextNode(textBuf));
+      textBuf = "";
+    }
+  };
+  while (i < n) {
+    const ch = src[i];
+    if (ch === "`") {
+      let tickEnd = i;
+      while (tickEnd < n && src[tickEnd] === "`") tickEnd++;
+      const delim = src.slice(i, tickEnd);
+      const closeIdx = src.indexOf(delim, tickEnd);
+      if (closeIdx > tickEnd && !src.slice(tickEnd, closeIdx).includes("\n")) {
+        flushText();
+        const codeText = src.slice(tickEnd, closeIdx);
+        frag.appendChild(makeNode("code", "mzt-inline-code", codeText));
+        i = closeIdx + delim.length;
+        continue;
+      }
+    }
+    if (ch === "$" && (i === 0 || src[i - 1] !== "\\")) {
+      const closeIdx = findInlineMathClose(src, i);
+      if (closeIdx > i + 1) {
+        flushText();
+        frag.appendChild(createMathElement(src.slice(i + 1, closeIdx), false, opts));
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    if (ch === "\\" && src[i + 1] === "(") {
+      const closeIdx = src.indexOf("\\)", i + 2);
+      if (closeIdx > i + 2 && !src.slice(i + 2, closeIdx).includes("\n")) {
+        flushText();
+        frag.appendChild(createMathElement(src.slice(i + 2, closeIdx), false, opts));
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (ch === "!" && src[i + 1] === "[" && src[i + 2] === "[") {
+      const closeIdx = src.indexOf("]]", i + 3);
+      if (closeIdx > i + 3 && !src.slice(i + 3, closeIdx).includes("\n")) {
+        flushText();
+        const inner = src.slice(i + 3, closeIdx);
+        frag.appendChild(makeImagePill("", inner, src.slice(i, closeIdx + 2), isZh));
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (ch === "!" && src[i + 1] === "[") {
+      const m = src.slice(i).match(/^!\[((?:[^\]\n\\]|\\.)*)\]\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/);
+      if (m) {
+        flushText();
+        frag.appendChild(makeImagePill(m[1], m[2], m[0], isZh));
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (ch === "[" && src[i + 1] === "[") {
+      const closeIdx = src.indexOf("]]", i + 2);
+      if (closeIdx > i + 2 && !src.slice(i + 2, closeIdx).includes("\n")) {
+        flushText();
+        const inner = src.slice(i + 2, closeIdx).trim();
+        const pipeIdx = inner.indexOf("|");
+        const target = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim();
+        const label = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : inner).trim() || target;
+        const chip = makeNode("span", "mzt-wikilink", label);
+        chip.title = `[[${inner}]]`;
+        frag.appendChild(chip);
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (ch === "[") {
+      const m = src.slice(i).match(/^\[((?:[^\]\n\\]|\\.)+)\]\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/);
+      if (m) {
+        flushText();
+        frag.appendChild(
+          makeLinkNode(m[1], m[2], (inner) => renderInlineMarkdown(inner, opts, depth + 1))
+        );
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (ch === "<" && /^<https?:\/\/[^>\s]+>/i.test(src.slice(i))) {
+      const end = src.indexOf(">", i + 1);
+      const url = src.slice(i + 1, end);
+      flushText();
+      const short = url.length > 46 ? `${url.slice(0, 43)}…` : url;
+      frag.appendChild(makeLinkNode(short, url));
+      i = end + 1;
+      continue;
+    }
+    if ((ch === "h" || ch === "H") && /^https?:\/\/[^\s<>)\]"'`]+/i.test(src.slice(i))) {
+      const m = src.slice(i).match(/^https?:\/\/[^\s<>)\]"'`]+/i);
+      if (m) {
+        const clean = m[0].replace(/[.,;:!?。，；：！？]+$/, "");
+        if (clean) {
+          flushText();
+          const short = clean.length > 46 ? `${clean.slice(0, 43)}…` : clean;
+          frag.appendChild(makeLinkNode(short, clean));
+          i += clean.length;
+          continue;
+        }
+      }
+    }
+    if (ch === "*" && src[i + 1] === "*") {
+      const closeIdx = src.indexOf("**", i + 2);
+      if (closeIdx > i + 2 && !src.slice(i + 2, closeIdx).includes("\n")) {
+        flushText();
+        const st = document.createElement("strong");
+        st.appendChild(renderInlineMarkdown(src.slice(i + 2, closeIdx), opts, depth + 1));
+        frag.appendChild(st);
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (ch === "~" && src[i + 1] === "~") {
+      const closeIdx = src.indexOf("~~", i + 2);
+      if (closeIdx > i + 2 && !src.slice(i + 2, closeIdx).includes("\n")) {
+        flushText();
+        const del = document.createElement("del");
+        del.appendChild(renderInlineMarkdown(src.slice(i + 2, closeIdx), opts, depth + 1));
+        frag.appendChild(del);
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (ch === "=" && src[i + 1] === "=") {
+      const closeIdx = src.indexOf("==", i + 2);
+      if (closeIdx > i + 2 && !src.slice(i + 2, closeIdx).includes("\n")) {
+        flushText();
+        const mk = makeNode("mark", "mzt-mark");
+        mk.appendChild(renderInlineMarkdown(src.slice(i + 2, closeIdx), opts, depth + 1));
+        frag.appendChild(mk);
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (ch === "*" && src[i + 1] !== "*" && src[i + 1] !== " ") {
+      const closeIdx = src.indexOf("*", i + 1);
+      if (closeIdx > i + 1 && src[closeIdx - 1] !== " " && !src.slice(i + 1, closeIdx).includes("\n")) {
+        flushText();
+        const em = document.createElement("em");
+        em.appendChild(renderInlineMarkdown(src.slice(i + 1, closeIdx), opts, depth + 1));
+        frag.appendChild(em);
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    textBuf += ch;
+    i++;
+  }
+  flushText();
+  return frag;
+}
+function hasRichMarkdownSyntax(text) {
+  const s = String(text ?? "");
+  if (!s) return false;
+  return s.includes("$") || s.includes("`") || s.includes("[[") || s.includes("![") || s.includes("](") || s.includes("**") || s.includes("~~") || s.includes("==") || s.includes("\\(") || s.includes("\\[") || /https?:\/\//i.test(s);
+}
+function renderRichTextFragment(text, opts = {}) {
+  const frag = document.createDocumentFragment();
+  const src = String(text ?? "").replace(/\r\n?/g, "\n");
+  if (!src) return frag;
+  if (!hasRichMarkdownSyntax(src)) {
+    frag.appendChild(document.createTextNode(src));
+    return frag;
+  }
+  const lines = src.split("\n");
+  let i = 0;
+  let textLines = [];
+  const flushTextLines = () => {
+    if (textLines.length === 0) return;
+    const chunk = textLines.join("\n");
+    textLines = [];
+    const blockRe = /(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|\\\[([\s\S]+?)\\\]/g;
+    let last = 0;
+    let m;
+    let matchedBlock = false;
+    while ((m = blockRe.exec(chunk)) !== null) {
+      matchedBlock = true;
+      const before = chunk.slice(last, m.index);
+      if (before) {
+        const span = makeNode("span", "mzt-rich-seg");
+        span.appendChild(renderInlineMarkdown(before, opts));
+        frag.appendChild(span);
+      }
+      const tex = (m[1] ?? m[2] ?? "").trim();
+      frag.appendChild(createMathElement(tex, true, opts));
+      last = m.index + m[0].length;
+    }
+    const tail = matchedBlock ? chunk.slice(last) : chunk;
+    if (tail) {
+      if (matchedBlock) {
+        const span = makeNode("span", "mzt-rich-seg");
+        span.appendChild(renderInlineMarkdown(tail, opts));
+        frag.appendChild(span);
+      } else {
+        frag.appendChild(renderInlineMarkdown(tail, opts));
+      }
+    }
+  };
+  while (i < lines.length) {
+    const line = lines[i];
+    const fenceM = line.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+    if (fenceM) {
+      flushTextLines();
+      const fenceChar = fenceM[1][0];
+      const fenceLen = fenceM[1].length;
+      const lang = String(fenceM[2] || "").trim().split(/\s+/)[0] || "";
+      const closeRe = new RegExp(`^[ \\t]{0,3}\\${fenceChar}{${fenceLen},}[ \\t]*$`);
+      const codeLines = [];
+      i++;
+      while (i < lines.length && !closeRe.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      if (/^(?:math|latex|tex)$/i.test(lang)) {
+        frag.appendChild(createMathElement(codeLines.join("\n"), true, opts));
+      } else {
+        const pre = makeNode("pre", "mzt-code-block");
+        if (lang) {
+          pre.appendChild(makeNode("span", "mzt-code-lang", lang));
+        }
+        pre.appendChild(makeNode("code", "mzt-code-body", codeLines.join("\n")));
+        frag.appendChild(pre);
+      }
+      continue;
+    }
+    if (/^[ \t]*\$\$[ \t]*$/.test(line)) {
+      let j = i + 1;
+      while (j < lines.length && !/^[ \t]*\$\$[ \t]*$/.test(lines[j])) {
+        j++;
+      }
+      if (j < lines.length) {
+        flushTextLines();
+        frag.appendChild(createMathElement(lines.slice(i + 1, j).join("\n"), true, opts));
+        i = j + 1;
+        continue;
+      }
+    }
+    textLines.push(line);
+    i++;
+  }
+  flushTextLines();
+  return frag;
+}
+
+// src/ui/dom.js
+var SVG_NS2 = "http://www.w3.org/2000/svg";
 function detectIsZh(i18n) {
   if (!i18n) return true;
   if (typeof i18n === "string") return i18n.toLowerCase().startsWith("zh");
@@ -15379,8 +16662,8 @@ function svgIcon(name, size = 14) {
   const canonical = ICON_DEFS[name] ? name : ICON_ALIASES[name] || name;
   const shapes = ICON_DEFS[canonical] || ICON_DEFS.languages;
   const px = Number.isFinite(Number(size)) && Number(size) > 0 ? Number(size) : 14;
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("xmlns", SVG_NS);
+  const svg = document.createElementNS(SVG_NS2, "svg");
+  svg.setAttribute("xmlns", SVG_NS2);
   svg.setAttribute("width", String(px));
   svg.setAttribute("height", String(px));
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -15393,7 +16676,7 @@ function svgIcon(name, size = 14) {
   svg.setAttribute("focusable", "false");
   svg.setAttribute("class", `mzt-icon mzt-icon-${canonical}`);
   for (const [shapeTag, attrs] of shapes) {
-    const child = document.createElementNS(SVG_NS, shapeTag);
+    const child = document.createElementNS(SVG_NS2, shapeTag);
     for (const [k, v] of Object.entries(attrs)) {
       child.setAttribute(k, v);
     }
@@ -15764,9 +17047,11 @@ function renderSentencePairs(pairs, {
   lineHeight,
   rtl = false,
   tableLayout = false,
-  onCopyPair
+  onCopyPair,
+  onAsyncLayout
 } = {}) {
   const list = Array.isArray(pairs) ? pairs : [];
+  const isZh = detectIsZh(i18n);
   const root = el("div", {
     class: ["mzt-pairs", tableLayout && "is-table"],
     attrs: { "data-native-context-menu": "true" }
@@ -15787,7 +17072,9 @@ function renderSentencePairs(pairs, {
         }
       } : void 0
     });
-    pairEl.appendChild(el("div", { class: "mzt-pair-src", text: String(p.src ?? "") }));
+    const srcEl = el("div", { class: "mzt-pair-src" });
+    srcEl.appendChild(renderRichTextFragment(String(p.src ?? ""), { isZh, onAsyncLayout }));
+    pairEl.appendChild(srcEl);
     if (p.error || p.status === "error") {
       const errText = String(
         p.error || L(i18n, "err.sentenceFailed", "该句翻译失败", "Sentence translation failed")
@@ -15818,14 +17105,13 @@ function renderSentencePairs(pairs, {
         })
       );
     } else {
-      pairEl.appendChild(
-        el("div", {
-          class: ["mzt-pair-dst", rtl && "mzt-rtl"],
-          dir: rtl ? "rtl" : void 0,
-          style: dstStyle,
-          text: String(p.dst ?? "")
-        })
-      );
+      const dstEl = el("div", {
+        class: ["mzt-pair-dst", rtl && "mzt-rtl"],
+        dir: rtl ? "rtl" : void 0,
+        style: dstStyle
+      });
+      dstEl.appendChild(renderRichTextFragment(String(p.dst ?? ""), { isZh, onAsyncLayout }));
+      pairEl.appendChild(dstEl);
     }
     root.appendChild(pairEl);
   });
@@ -15983,7 +17269,8 @@ function renderTaskResultContent(task, opts = {}) {
     onCancel,
     onOpenSettings,
     onSwitchService,
-    onTranslateNow
+    onTranslateNow,
+    onAsyncLayout
   } = opts;
   if (!task) {
     return el("div", {
@@ -16181,7 +17468,8 @@ function renderTaskResultContent(task, opts = {}) {
       lineHeight,
       rtl,
       tableLayout,
-      onCopyPair
+      onCopyPair,
+      onAsyncLayout
     });
     const hasPartialError = Boolean(task.error) || Array.isArray(task.partialErrors) && task.partialErrors.length > 0;
     if (hasPartialError) {
@@ -16210,13 +17498,19 @@ function renderTaskResultContent(task, opts = {}) {
       attrs: { "data-native-context-menu": "true" }
     });
   }
-  return el("div", {
+  const resultEl = el("div", {
     class: ["mzt-result", rtl && "mzt-rtl"],
     dir: rtl ? "rtl" : void 0,
     style: textStyle,
-    text: resultText,
     attrs: { "data-native-context-menu": "true" }
   });
+  resultEl.appendChild(
+    renderRichTextFragment(resultText, {
+      isZh: detectIsZh(i18n),
+      onAsyncLayout
+    })
+  );
+  return resultEl;
 }
 async function copyText(ctx, text, i18n = null) {
   const str = String(text ?? "");
@@ -16280,11 +17574,11 @@ __export(popup_exports, {
   createPopupController: () => createPopupController
 });
 var POPUP_SIZE_STORAGE_KEY = "popup_size";
-var VIEWPORT_MARGIN = 8;
+var VIEWPORT_MARGIN = 10;
 var MIN_POPUP_WIDTH = 280;
-var MIN_POPUP_HEIGHT = 140;
-var DEFAULT_MAX_ADAPTIVE_WIDTH = 520;
-var ZOTERO_ASPECT_RATIO = 0.75;
+var MIN_POPUP_HEIGHT = 148;
+var DEFAULT_MAX_ADAPTIVE_WIDTH = 680;
+var GOLDEN_HEIGHT_RATIO = 0.68;
 var SHORT_LANG_ZH = {
   auto: "自动",
   "zh-Hans": "中",
@@ -16416,6 +17710,118 @@ function getViewportSize() {
   const vw = typeof globalThis.window !== "undefined" && globalThis.window.innerWidth || document.documentElement?.clientWidth || 1024;
   const vh = typeof globalThis.window !== "undefined" && globalThis.window.innerHeight || document.documentElement?.clientHeight || 768;
   return { vw, vh };
+}
+function getSafeViewportBounds() {
+  const { vw, vh } = getViewportSize();
+  let bottomBarHeight = 0;
+  try {
+    const sb = typeof document !== "undefined" ? document.querySelector(".statusbar, .morz-statusbar") : null;
+    if (sb && typeof sb.getBoundingClientRect === "function") {
+      const r = sb.getBoundingClientRect();
+      if (r.height > 0 && r.height <= 64 && r.bottom >= vh - 4) {
+        bottomBarHeight = Math.ceil(r.height);
+      }
+    }
+  } catch {
+    bottomBarHeight = 0;
+  }
+  const safeLeft = VIEWPORT_MARGIN;
+  const safeRight = VIEWPORT_MARGIN;
+  const safeTop = VIEWPORT_MARGIN;
+  const safeBottom = VIEWPORT_MARGIN + bottomBarHeight;
+  return {
+    vw,
+    vh,
+    safeLeft,
+    safeRight,
+    safeTop,
+    safeBottom,
+    usableW: Math.max(MIN_POPUP_WIDTH, vw - safeLeft - safeRight),
+    usableH: Math.max(MIN_POPUP_HEIGHT, vh - safeTop - safeBottom)
+  };
+}
+function estimateVisualTextUnits(text) {
+  const s = String(text ?? "");
+  if (!s) return 0;
+  let units = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code === 10) {
+      units += 14;
+    } else if (code > 11903) {
+      units += 1;
+    } else {
+      units += 0.52;
+    }
+  }
+  return Math.round(units);
+}
+function computeAdaptiveMetrics(task, cfg, usableW, usableH) {
+  if (cfg?.hidePopupTextarea) {
+    return {
+      initialW: Math.min(usableW, 320),
+      maxW: Math.min(usableW, 340),
+      maxH: Math.min(usableH, 160)
+    };
+  }
+  const text = String(task?.result || task?.dict?.summaryText || "");
+  const rawText = String(task?.raw || "");
+  const isWaitingOrLoading = task?.status === "loading" || task?.status === "waiting";
+  const measureSrc = text || (isWaitingOrLoading ? rawText : "");
+  const units = estimateVisualTextUnits(measureSrc);
+  const isDict = Boolean(task?.dict);
+  const isPairs = Array.isArray(task?.pairs) && task.pairs.length > 0;
+  const hasWideBlock = /(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|```|~~~)/.test(text) || /\\(?:frac|dfrac|sum|int|begin\{)/.test(text);
+  const hardMaxW = Math.min(DEFAULT_MAX_ADAPTIVE_WIDTH, usableW, Math.max(MIN_POPUP_WIDTH, Math.floor(usableW * 0.78)));
+  const hardMaxH = Math.min(usableH, Math.max(MIN_POPUP_HEIGHT, Math.min(480, Math.floor(usableH * 0.64))));
+  if (isPairs) {
+    return {
+      initialW: clamp(500, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 640),
+      maxH: Math.min(hardMaxH, 440)
+    };
+  }
+  if (isDict) {
+    const dictRich = (task.dict?.examples?.length || 0) > 0 || (task.dict?.phrases?.length || 0) > 2 || (task.dict?.meanings?.length || 0) > 3;
+    return {
+      initialW: clamp(dictRich ? 410 : 368, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 480),
+      maxH: Math.min(hardMaxH, 410)
+    };
+  }
+  if (hasWideBlock || units > 420) {
+    return {
+      initialW: clamp(560, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: hardMaxW,
+      maxH: hardMaxH
+    };
+  }
+  if (units > 210) {
+    return {
+      initialW: clamp(500, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 620),
+      maxH: Math.min(hardMaxH, 410)
+    };
+  }
+  if (units > 90) {
+    return {
+      initialW: clamp(430, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 530),
+      maxH: Math.min(hardMaxH, 350)
+    };
+  }
+  if (units > 28) {
+    return {
+      initialW: clamp(360, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 430),
+      maxH: Math.min(hardMaxH, 290)
+    };
+  }
+  return {
+    initialW: clamp(304, MIN_POPUP_WIDTH, hardMaxW),
+    maxW: Math.min(hardMaxW, 356),
+    maxH: Math.min(hardMaxH, 240)
+  };
 }
 function clamp(val, min, max) {
   if (max < min) return min;
@@ -16970,7 +18376,20 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
   if (typeof globalThis.ResizeObserver === "function") {
     try {
       bodyResizeObserver = new globalThis.ResizeObserver(() => {
+        if (!visible || disposed || activeResizeCleanup) return;
         updateOverflowState();
+        const bounds = getSafeViewportBounds();
+        const box = measurePopupBox();
+        if (box.top + box.height > bounds.vh - bounds.safeBottom + 1 || box.left + box.width > bounds.vw - bounds.safeRight + 1 || box.top < bounds.safeTop - 1 || box.left < bounds.safeLeft - 1) {
+          if (userDragged) {
+            clampPosition();
+          } else if (lastAnchorRect) {
+            positionNearAnchor(lastAnchorRect);
+          } else {
+            clampPosition();
+          }
+          updateOverflowState();
+        }
       });
       bodyResizeObserver.observe(bodyEl);
       bodyResizeObserver.observe(resultSlotEl);
@@ -16993,21 +18412,36 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
     moreBtn.setAttribute("aria-expanded", "false");
   }
   function positionMoreMenu() {
-    const { vh } = getViewportSize();
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom } = getSafeViewportBounds();
     const footRect = footEl.getBoundingClientRect?.();
+    const popupRect = popupEl.getBoundingClientRect?.();
     const footHeight = footRect?.height || 34;
-    const spaceAbove = footRect && footRect.top > 0 ? footRect.top - VIEWPORT_MARGIN - 6 : 300;
-    const spaceBelow = footRect && footRect.bottom > 0 ? vh - footRect.bottom - VIEWPORT_MARGIN - 6 : 0;
+    const spaceAbove = footRect && footRect.top > 0 ? footRect.top - safeTop - 6 : 300;
+    const spaceBelow = footRect && footRect.bottom > 0 ? vh - safeBottom - footRect.bottom - 6 : 0;
     if (spaceAbove < 170 && spaceBelow > spaceAbove) {
       moreMenuEl.classList.add("is-downward");
       moreMenuEl.style.bottom = "";
       moreMenuEl.style.top = "calc(100% + 6px)";
-      moreMenuEl.style.maxHeight = `${Math.max(140, Math.min(340, Math.floor(spaceBelow)))}px`;
+      moreMenuEl.style.maxHeight = `${Math.max(132, Math.min(340, Math.floor(spaceBelow)))}px`;
     } else {
       moreMenuEl.classList.remove("is-downward");
       moreMenuEl.style.top = "";
       moreMenuEl.style.bottom = `${Math.round(footHeight + 6)}px`;
-      moreMenuEl.style.maxHeight = `${Math.max(140, Math.min(340, Math.floor(spaceAbove)))}px`;
+      moreMenuEl.style.maxHeight = `${Math.max(132, Math.min(340, Math.floor(spaceAbove)))}px`;
+    }
+    if (popupRect && popupRect.width > 0) {
+      const menuW = moreMenuEl.offsetWidth || 196;
+      const rightEdge = popupRect.right - 6;
+      if (rightEdge - menuW < safeLeft) {
+        moreMenuEl.style.right = "auto";
+        moreMenuEl.style.left = `${Math.max(6, Math.round(safeLeft - popupRect.left))}px`;
+      } else if (rightEdge > vw - safeRight) {
+        moreMenuEl.style.left = "auto";
+        moreMenuEl.style.right = `${Math.max(6, Math.round(popupRect.right - (vw - safeRight)))}px`;
+      } else {
+        moreMenuEl.style.left = "";
+        moreMenuEl.style.right = "";
+      }
     }
   }
   function toggleMoreMenu(forceVal) {
@@ -17445,6 +18879,7 @@ ${res}`, i18n);
         if (cursorEl.textContent !== nextText) {
           cursorEl.textContent = nextText;
           updateOverflowState();
+          scheduleLayoutAdjust();
         }
         return;
       }
@@ -17493,7 +18928,8 @@ ${res}`, i18n);
       onCancel: () => rt?.cancelActiveTask?.(),
       onOpenSettings: () => handleOpenSettings(),
       onSwitchService: () => handleSwitchServiceGuide(),
-      onTranslateNow: () => handleManualTranslate()
+      onTranslateNow: () => handleManualTranslate(),
+      onAsyncLayout: () => scheduleLayoutAdjust()
     });
     resultSlotEl.textContent = "";
     resultSlotEl.appendChild(rendered);
@@ -17552,50 +18988,51 @@ ${res}`, i18n);
       updateMoreMenuItems(task);
     }
   }
+  let currentTierMaxH = 440;
   function applyStoredSize() {
     if (!userResizedSize) return;
-    const { vw, vh } = getViewportSize();
-    const w = clamp(userResizedSize.width, MIN_POPUP_WIDTH, Math.max(MIN_POPUP_WIDTH, vw - VIEWPORT_MARGIN * 2));
-    const h = clamp(userResizedSize.height, MIN_POPUP_HEIGHT, Math.max(MIN_POPUP_HEIGHT, vh - VIEWPORT_MARGIN * 2));
+    const { usableW, usableH } = getSafeViewportBounds();
+    const w = clamp(userResizedSize.width, MIN_POPUP_WIDTH, usableW);
+    const h = clamp(userResizedSize.height, MIN_POPUP_HEIGHT, usableH);
+    currentTierMaxH = usableH;
     popupEl.classList.add("is-resized");
     popupEl.style.width = `${Math.round(w)}px`;
     popupEl.style.height = `${Math.round(h)}px`;
+    popupEl.style.maxHeight = `${Math.round(usableH)}px`;
   }
   function applyAdaptiveSize() {
     if (!visible || disposed) return;
     const cfg = getSettings();
-    if (sessionResized) return;
+    if (sessionResized) {
+      const { usableW: usableW2, usableH: usableH2 } = getSafeViewportBounds();
+      const curW = parseFloat(popupEl.style.width);
+      const curH = parseFloat(popupEl.style.height);
+      if (Number.isFinite(curW) && curW > usableW2) popupEl.style.width = `${Math.round(usableW2)}px`;
+      if (Number.isFinite(curH) && curH > usableH2) popupEl.style.height = `${Math.round(usableH2)}px`;
+      popupEl.style.maxHeight = `${Math.round(usableH2)}px`;
+      return;
+    }
     if (cfg.keepPopupSize && userResizedSize) {
       applyStoredSize();
       return;
     }
     popupEl.classList.remove("is-resized");
     popupEl.style.height = "";
-    const { vw } = getViewportSize();
-    const maxW = Math.min(DEFAULT_MAX_ADAPTIVE_WIDTH, Math.max(MIN_POPUP_WIDTH, vw - 24));
-    if (cfg.hidePopupTextarea) {
-      popupEl.style.width = `${Math.min(maxW, 320)}px`;
-      return;
-    }
-    const resLen = String(currentTask?.result || currentTask?.dict?.summaryText || "").length;
-    let w = 320;
-    if (currentTask?.dict) {
-      w = 360;
-    } else if (Array.isArray(currentTask?.pairs) && currentTask.pairs.length > 0) {
-      w = 400;
-    } else if (resLen > 240) {
-      w = 440;
-    } else if (resLen > 90) {
-      w = 380;
-    }
-    w = clamp(w, MIN_POPUP_WIDTH, maxW);
+    const { usableW, usableH } = getSafeViewportBounds();
+    const metrics = computeAdaptiveMetrics(currentTask, cfg, usableW, usableH);
+    currentTierMaxH = metrics.maxH;
+    let w = clamp(metrics.initialW, MIN_POPUP_WIDTH, metrics.maxW);
     popupEl.style.width = `${Math.round(w)}px`;
+    popupEl.style.maxHeight = `${Math.round(metrics.maxH)}px`;
+    if (cfg.hidePopupTextarea) return;
     for (let iter = 0; iter < 8; iter++) {
       const sh = bodyEl.scrollHeight || 0;
-      const sw = bodyEl.scrollWidth || bodyEl.clientWidth || 0;
+      const sw = bodyEl.clientWidth || w;
       if (sh <= 0 || sw <= 0) break;
-      if (sh / sw > ZOTERO_ASPECT_RATIO && w < maxW) {
-        w = Math.min(maxW, Math.round(w * 1.18 + 20));
+      const chromeH = 70;
+      const estTotalH = sh + chromeH;
+      if (estTotalH / w > GOLDEN_HEIGHT_RATIO && w < metrics.maxW) {
+        w = Math.min(metrics.maxW, Math.round(w * 1.15 + 24));
         popupEl.style.width = `${Math.round(w)}px`;
       } else {
         break;
@@ -17605,47 +19042,87 @@ ${res}`, i18n);
   function measurePopupBox() {
     const rect = popupEl.getBoundingClientRect?.() || { width: 0, height: 0, left: 0, top: 0 };
     const width = rect.width || parseFloat(popupEl.style.width) || 340;
-    const height = rect.height || parseFloat(popupEl.style.height) || 220;
+    const height = rect.height || parseFloat(popupEl.style.height) || 200;
     const left = Number.isFinite(rect.left) && rect.width ? rect.left : parseFloat(popupEl.style.left) || VIEWPORT_MARGIN;
     const top = Number.isFinite(rect.top) && rect.height ? rect.top : parseFloat(popupEl.style.top) || VIEWPORT_MARGIN;
     return { width, height, left, top };
   }
   function clampPosition() {
     if (!visible || disposed) return;
-    const { vw, vh } = getViewportSize();
-    const { width, height, left, top } = measurePopupBox();
-    const nextLeft = clamp(left, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - width - VIEWPORT_MARGIN));
-    const nextTop = clamp(top, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - height - VIEWPORT_MARGIN));
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom, usableW, usableH } = getSafeViewportBounds();
+    let { width, height, left, top } = measurePopupBox();
+    if (width > usableW) {
+      width = usableW;
+      popupEl.style.width = `${Math.round(width)}px`;
+    }
+    if (height > usableH) {
+      popupEl.style.maxHeight = `${Math.round(usableH)}px`;
+      if (popupEl.style.height) popupEl.style.height = `${Math.round(usableH)}px`;
+      height = Math.min(height, usableH);
+    }
+    const nextLeft = clamp(left, safeLeft, Math.max(safeLeft, vw - safeRight - width));
+    const nextTop = clamp(top, safeTop, Math.max(safeTop, vh - safeBottom - height));
     popupEl.style.left = `${Math.round(nextLeft)}px`;
     popupEl.style.top = `${Math.round(nextTop)}px`;
   }
   function positionNearAnchor(anchorRect) {
     if (!visible || disposed) return;
-    const { vw, vh } = getViewportSize();
-    const { width: pw, height: ph } = measurePopupBox();
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom, usableW, usableH } = getSafeViewportBounds();
+    const baseMaxH = sessionResized ? usableH : Math.min(usableH, currentTierMaxH || usableH);
+    if (!sessionResized) {
+      popupEl.style.maxHeight = `${Math.round(baseMaxH)}px`;
+    }
+    let { width: pw, height: ph } = measurePopupBox();
+    if (pw > usableW) {
+      pw = usableW;
+      popupEl.style.width = `${Math.round(pw)}px`;
+    }
     if (!anchorRect || typeof anchorRect !== "object") {
-      const left2 = clamp((vw - pw) / 2, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - pw - VIEWPORT_MARGIN));
-      const top2 = clamp(vh * 0.25, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - ph - VIEWPORT_MARGIN));
+      const effH = Math.min(ph, usableH);
+      const left2 = clamp((vw - pw) / 2, safeLeft, Math.max(safeLeft, vw - safeRight - pw));
+      const top2 = clamp(vh * 0.22, safeTop, Math.max(safeTop, vh - safeBottom - effH));
       popupEl.style.left = `${Math.round(left2)}px`;
       popupEl.style.top = `${Math.round(top2)}px`;
       return;
     }
+    const gap = 8;
     const aLeft = Number.isFinite(anchorRect.left) ? anchorRect.left : vw / 2 - pw / 2;
+    const aRight = Number.isFinite(anchorRect.right) ? anchorRect.right : aLeft + 24;
     const aTop = Number.isFinite(anchorRect.top) ? anchorRect.top : vh / 3;
     const aBottom = Number.isFinite(anchorRect.bottom) ? anchorRect.bottom : aTop + 20;
-    const gap = 8;
-    let left = clamp(aLeft, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - pw - VIEWPORT_MARGIN));
-    let top = aBottom + gap;
-    if (top + ph > vh - VIEWPORT_MARGIN) {
-      const aboveTop = aTop - ph - gap;
-      if (aboveTop >= VIEWPORT_MARGIN) {
-        top = aboveTop;
-      } else {
-        const spaceBelow = vh - aBottom;
-        const spaceAbove = aTop;
-        top = spaceAbove > spaceBelow ? VIEWPORT_MARGIN : clamp(vh - ph - VIEWPORT_MARGIN, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - ph - VIEWPORT_MARGIN));
-      }
+    let left = aLeft;
+    if (left + pw > vw - safeRight) {
+      left = Math.min(aRight, vw - safeRight) - pw;
     }
+    left = clamp(left, safeLeft, Math.max(safeLeft, vw - safeRight - pw));
+    const availBelow = Math.floor(vh - safeBottom - (aBottom + gap));
+    const availAbove = Math.floor(aTop - gap - safeTop);
+    let top;
+    if (ph <= availBelow) {
+      top = aBottom + gap;
+    } else if (ph <= availAbove) {
+      top = aTop - ph - gap;
+    } else if (availBelow >= availAbove && availBelow >= MIN_POPUP_HEIGHT) {
+      const cappedH = Math.min(baseMaxH, availBelow);
+      if (!sessionResized) popupEl.style.maxHeight = `${Math.round(cappedH)}px`;
+      const actualH = Math.min(measurePopupBox().height, cappedH);
+      top = clamp(aBottom + gap, safeTop, Math.max(safeTop, vh - safeBottom - actualH));
+    } else if (availAbove >= MIN_POPUP_HEIGHT) {
+      const cappedH = Math.min(baseMaxH, availAbove);
+      if (!sessionResized) popupEl.style.maxHeight = `${Math.round(cappedH)}px`;
+      const actualH = Math.min(measurePopupBox().height, cappedH);
+      top = clamp(aTop - actualH - gap, safeTop, Math.max(safeTop, vh - safeBottom - actualH));
+    } else {
+      const cappedH = Math.min(baseMaxH, usableH);
+      if (!sessionResized) popupEl.style.maxHeight = `${Math.round(cappedH)}px`;
+      const actualH = Math.min(measurePopupBox().height, cappedH);
+      top = availAbove >= availBelow ? safeTop : clamp(vh - safeBottom - actualH, safeTop, Math.max(safeTop, vh - safeBottom - actualH));
+    }
+    const finalBox = measurePopupBox();
+    const maxAllowedTop = Math.max(safeTop, vh - safeBottom - Math.min(finalBox.height, usableH));
+    const maxAllowedLeft = Math.max(safeLeft, vw - safeRight - Math.min(finalBox.width, usableW));
+    top = clamp(top, safeTop, maxAllowedTop);
+    left = clamp(left, safeLeft, maxAllowedLeft);
     popupEl.style.left = `${Math.round(left)}px`;
     popupEl.style.top = `${Math.round(top)}px`;
   }
@@ -17706,17 +19183,17 @@ ${res}`, i18n);
     const startTop = box.top;
     headEl.classList.add("is-dragging");
     const onMove = (ev) => {
-      const { vw, vh } = getViewportSize();
+      const { vw, vh, safeLeft, safeRight, safeTop, safeBottom } = getSafeViewportBounds();
       const cur = measurePopupBox();
       const nx = clamp(
         startLeft + (ev.clientX - startX),
-        VIEWPORT_MARGIN,
-        Math.max(VIEWPORT_MARGIN, vw - cur.width - VIEWPORT_MARGIN)
+        safeLeft,
+        Math.max(safeLeft, vw - safeRight - cur.width)
       );
       const ny = clamp(
         startTop + (ev.clientY - startY),
-        VIEWPORT_MARGIN,
-        Math.max(VIEWPORT_MARGIN, vh - cur.height - VIEWPORT_MARGIN)
+        safeTop,
+        Math.max(safeTop, vh - safeBottom - cur.height)
       );
       popupEl.style.left = `${Math.round(nx)}px`;
       popupEl.style.top = `${Math.round(ny)}px`;
@@ -17753,15 +19230,16 @@ ${res}`, i18n);
     popupEl.style.width = `${latestW}px`;
     popupEl.style.height = `${latestH}px`;
     const onMove = (ev) => {
-      const { vw, vh } = getViewportSize();
+      const { vw, vh, safeRight, safeBottom } = getSafeViewportBounds();
       const curLeft = parseFloat(popupEl.style.left) || box.left || VIEWPORT_MARGIN;
       const curTop = parseFloat(popupEl.style.top) || box.top || VIEWPORT_MARGIN;
-      const maxW = Math.max(MIN_POPUP_WIDTH, vw - curLeft - VIEWPORT_MARGIN);
-      const maxH = Math.max(MIN_POPUP_HEIGHT, vh - curTop - VIEWPORT_MARGIN);
+      const maxW = Math.max(MIN_POPUP_WIDTH, vw - safeRight - curLeft);
+      const maxH = Math.max(MIN_POPUP_HEIGHT, vh - safeBottom - curTop);
       latestW = Math.round(clamp(startW + (ev.clientX - startX), MIN_POPUP_WIDTH, maxW));
       latestH = Math.round(clamp(startH + (ev.clientY - startY), MIN_POPUP_HEIGHT, maxH));
       popupEl.style.width = `${latestW}px`;
       popupEl.style.height = `${latestH}px`;
+      popupEl.style.maxHeight = `${Math.round(maxH)}px`;
       sessionResized = true;
       updateOverflowState();
     };
@@ -17896,6 +19374,7 @@ ${res}`, i18n);
       lastSyncedRawTaskId = null;
       bodyEl.scrollTop = 0;
     }
+    const prevResultSig = lastResultSig;
     updateHeaderMeta(currentTask);
     updateSelectors(currentTask);
     updateRawSection(currentTask);
@@ -17903,7 +19382,8 @@ ${res}`, i18n);
     updateFooterButtons(currentTask);
     if (visible) {
       const statusChanged = prevStatus !== currentTask?.status;
-      if (statusChanged || prevTaskId !== currentTask?.id) {
+      const contentChanged = lastResultSig !== prevResultSig;
+      if (statusChanged || contentChanged || prevTaskId !== currentTask?.id) {
         applyAdaptiveSize();
         if (userDragged) {
           clampPosition();
@@ -17912,6 +19392,7 @@ ${res}`, i18n);
         } else {
           clampPosition();
         }
+        scheduleLayoutAdjust();
       }
       updateOverflowState();
       scheduleOverflowCheck();
@@ -18097,10 +19578,10 @@ var MIN_RATIO = 0.15;
 var MAX_RATIO = 0.85;
 var MAX_VISIBLE_HISTORY = 60;
 var PANEL_ICON_PATH = '<path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/>';
-var SVG_NS2 = "http://www.w3.org/2000/svg";
+var SVG_NS3 = "http://www.w3.org/2000/svg";
 function makeCoffeeIcon(size = 13) {
-  const svg = document.createElementNS(SVG_NS2, "svg");
-  svg.setAttribute("xmlns", SVG_NS2);
+  const svg = document.createElementNS(SVG_NS3, "svg");
+  svg.setAttribute("xmlns", SVG_NS3);
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -18119,7 +19600,7 @@ function makeCoffeeIcon(size = 13) {
     "M6 2v2"
   ];
   for (const d of paths) {
-    const p = document.createElementNS(SVG_NS2, "path");
+    const p = document.createElementNS(SVG_NS3, "path");
     p.setAttribute("d", d);
     svg.appendChild(p);
   }
@@ -20966,7 +22447,7 @@ var REPO_URL = "https://github.com/ChaoQiezi/morz-inktrans";
 var FEEDBACK_EMAIL = "chaoqiezi.one@gmail.com";
 
 // src/ui/dialogs.js
-var SVG_NS3 = "http://www.w3.org/2000/svg";
+var SVG_NS4 = "http://www.w3.org/2000/svg";
 var DIALOG_SVG_SHAPES = {
   coffee: [
     ["path", { d: "M10 2v2" }],
@@ -20997,8 +22478,8 @@ var DIALOG_SVG_SHAPES = {
 function makeDialogSvg(name, size = 14) {
   const shapes = DIALOG_SVG_SHAPES[name];
   if (!shapes) return svgIcon(name, size);
-  const svg = document.createElementNS(SVG_NS3, "svg");
-  svg.setAttribute("xmlns", SVG_NS3);
+  const svg = document.createElementNS(SVG_NS4, "svg");
+  svg.setAttribute("xmlns", SVG_NS4);
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -21011,7 +22492,7 @@ function makeDialogSvg(name, size = 14) {
   svg.setAttribute("focusable", "false");
   svg.setAttribute("class", `mzt-icon mzt-icon-${name}`);
   for (const [tag, attrs] of shapes) {
-    const node = document.createElementNS(SVG_NS3, tag);
+    const node = document.createElementNS(SVG_NS4, tag);
     for (const [k, v] of Object.entries(attrs)) {
       node.setAttribute(k, v);
     }
@@ -23315,11 +24796,23 @@ function isInputControlNode(target) {
   }
   return false;
 }
+function isNonTranslatableWidgetTarget(target) {
+  if (!target) return false;
+  const elNode = target.nodeType === 1 ? target : target.parentElement;
+  if (!elNode || typeof elNode.closest !== "function") return false;
+  if (elNode.closest(".md-image-caption, .md-image-caption-input, .md-math-source")) return false;
+  return Boolean(
+    elNode.closest(
+      "img, video, audio, canvas, .md-image, .md-image-figure, .md-embed-image, .md-image-tools, .md-image-resize, .md-image-gallery, .md-image-gallery-cell, .md-image-gallery-tools, .md-embed-wrap, .md-embed-block, .md-mermaid, .mermaid, .md-math-block, .md-math-inline, .md-math-edit-toggle, .md-math-source-toggle, .md-hr-widget, .md-code-header, .md-table-tools, .md-link-open"
+    )
+  );
+}
 function isSelectionNodeAllowedForDomFallback(node) {
   if (!node) return false;
   const el2 = node.nodeType === 1 ? node : node.parentElement;
   if (!el2 || typeof el2.closest !== "function") return false;
   if (isPluginUiNode(el2)) return false;
+  if (isNonTranslatableWidgetTarget(el2)) return false;
   if (el2.closest(".modal, .modal-backdrop, .palette-backdrop, .statusbar, .right-panel, input, textarea, select")) {
     return false;
   }
@@ -23416,10 +24909,12 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
   let readingModeState = false;
   let pointerDown = false;
   let pluginUiPointerDown = false;
+  let nonTextWidgetPointerDown = false;
   let pendingPointerSelection = false;
   let lastReleaseTs = 0;
   let lastOutsidePointerTs = 0;
   let lastPluginUiPointerTs = 0;
+  let lastNonTextWidgetTs = 0;
   let lastEditorKeyClearTs = 0;
   let lastPointerPos = null;
   let ctrlHeld = false;
@@ -23791,6 +25286,26 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       }
       return null;
     }
+    const contentClass = classifySelectionContent(text, { splitChar: rt?.settings?.splitChar });
+    if (!contentClass.translatable) {
+      if (isAuto) {
+        return null;
+      }
+      if (contentClass.kind !== "code") {
+        const noticeByKind = {
+          image: L3("msg.skipImage", "选中内容为图片或媒体嵌入，无需翻译", "Selected content is an image or media embed"),
+          math: L3("msg.skipMath", "选中内容为纯数学公式，无需翻译", "Selected content is a math formula"),
+          url: L3("msg.skipUrl", "选中内容为链接或文件路径，无需翻译", "Selected content is a URL or file path"),
+          wikilink: L3("msg.skipWikilink", "选中内容为内部双链引用，无需翻译", "Selected content is an internal link reference")
+        };
+        notify4(
+          noticeByKind[contentClass.kind] || L3("msg.skipNonText", "选中内容不含可翻译文本", "Selection has no translatable text"),
+          "info",
+          2400
+        );
+        return null;
+      }
+    }
     const shouldConcat = Boolean(opts.concat || rt?.concatMode);
     const shouldShowPopup = opts.showPopup !== void 0 ? Boolean(opts.showPopup) : opts.forcePopup ? true : Boolean(rt?.settings?.enablePopup);
     const docContext = opts.docContext !== void 0 ? opts.docContext : buildDocContext(range);
@@ -23882,9 +25397,18 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
   const runDebouncedAutoSelection = (view, { fromDom = false, domRect = null, concatOverride = false } = {}) => {
     debounceTimer = null;
     if (disposed || pointerDown || isAttachmentView()) return;
+    if (view?.dom?.classList?.contains?.("morz-image-selected")) {
+      onSelectionCleared({ closePopup: false });
+      return;
+    }
     const sel = fromDom ? getSelectedTextAndRange(null) : getSelectedTextAndRange(view);
     const cleaned = normalizeText(sel.text, { splitChar: rt?.settings?.splitChar });
     if (!cleaned) {
+      onSelectionCleared({ closePopup: false });
+      return;
+    }
+    const contentClass = classifySelectionContent(sel.text, { splitChar: rt?.settings?.splitChar });
+    if (!contentClass.translatable) {
       onSelectionCleared({ closePopup: false });
       return;
     }
@@ -24778,6 +26302,11 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
                   onSelectionCleared({ closePopup: shouldClose });
                   return;
                 }
+                if (nonTextWidgetPointerDown || Date.now() - lastNonTextWidgetTs < 350 || view?.dom?.classList?.contains?.("morz-image-selected")) {
+                  pendingPointerSelection = false;
+                  cancelPendingDebounce();
+                  return;
+                }
                 pendingView = view;
                 latchConcatModifier(null);
                 if (pointerDown) {
@@ -24823,10 +26352,21 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       if (e.button !== void 0 && e.button !== 0) return;
       if (isPluginUiNode(e.target)) {
         pluginUiPointerDown = true;
+        nonTextWidgetPointerDown = false;
         lastPluginUiPointerTs = Date.now();
         return;
       }
+      if (isNonTranslatableWidgetTarget(e.target)) {
+        pluginUiPointerDown = false;
+        nonTextWidgetPointerDown = true;
+        lastNonTextWidgetTs = Date.now();
+        pendingPointerSelection = false;
+        cancelPendingDebounce();
+        hideUnpinnedPopup();
+        return;
+      }
       pluginUiPointerDown = false;
+      nonTextWidgetPointerDown = false;
       pointerDown = true;
       lastOutsidePointerTs = Date.now();
       pendingPointerSelection = false;
@@ -24846,6 +26386,14 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
         pluginUiPointerDown = false;
         lastPluginUiPointerTs = now;
         pendingPointerSelection = false;
+        return;
+      }
+      if (nonTextWidgetPointerDown || isNonTranslatableWidgetTarget(e.target)) {
+        nonTextWidgetPointerDown = false;
+        pointerDown = false;
+        lastNonTextWidgetTs = now;
+        pendingPointerSelection = false;
+        cancelPendingDebounce();
         return;
       }
       if (isMouseFallback && !pointerDown && now - lastReleaseTs < POINTER_RELEASE_DEDUP_MS) {

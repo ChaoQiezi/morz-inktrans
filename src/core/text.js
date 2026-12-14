@@ -703,9 +703,11 @@ export function protectMarkdown(text, opts = {}) {
     out = out.replace(/(`+)(?!`)(?:(?!\1)[^\n])+?\1/g, (match) => makeToken(match));
   }
 
-  // 3. 块级数学公式 $$...$$ 与行内公式 $...$
+  // 3. 块级数学公式 $$...$$ / \[...\] 与行内公式 $...$ / \(...\)
   if (math) {
     out = out.replace(/(?<!\\)\$\$[\s\S]+?(?<!\\)\$\$/g, (match) => makeToken(match));
+    out = out.replace(/(?<!\\)\\\[[\s\S]+?(?<!\\)\\\]/g, (match) => makeToken(match));
+    out = out.replace(/(?<!\\)\\\([^\n]+?(?<!\\)\\\)/g, (match) => makeToken(match));
     out = protectInlineMath(out, makeToken);
   }
 
@@ -714,22 +716,41 @@ export function protectMarkdown(text, opts = {}) {
     out = out.replace(/!?\[\[[^\]\n]+\]\]/g, (match) => makeToken(match));
   }
 
-  // 5. Markdown 链接/图片 [text](url) 的 URL 部分（保留链接文字参与翻译）
+  // 5. Markdown 图片 ![alt](url) 整块原子保护（避免 Morz 的 ![|center|240](...) 属性或文件名被误译）
   if (links) {
     out = out.replace(
-      /(!?\[(?:[^\]\n\\]|\\.)*\])\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/g,
+      /!\[(?:[^\]\n\\]|\\.)*\]\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/g,
+      (match) => (match.includes(`@@${prefix}`) ? match : makeToken(match))
+    );
+
+    // 5b. Markdown 链接 [text](url)：若链接文字本身就是 URL 则整体保护，否则仅保护 URL 让链接文字自然参与翻译
+    out = out.replace(
+      /(\[(?:[^\]\n\\]|\\.)*\])\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)/g,
       (match, label, urlPart) => {
         if (!urlPart || urlPart.includes(`@@${prefix}`)) return match;
+        const innerLabel = label.slice(1, -1).trim();
+        if (!innerLabel || /^(?:https?:\/\/|ftp:\/\/|mailto:|www\.)/i.test(innerLabel)) {
+          return makeToken(match);
+        }
         return `${label}(${makeToken(urlPart)})`;
       }
     );
   }
 
-  // 6. HTML 注释与标签（含自动链接 <https://...>）
+  // 6. HTML 注释与标签（含自动链接 <https://...>）及裸 URL
   if (html) {
     out = out.replace(/<!--[\s\S]*?-->/g, (match) => makeToken(match));
     out = out.replace(/<https?:\/\/[^>\s]+>/gi, (match) => makeToken(match));
     out = out.replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]*?)?\s*\/?>/g, (match) => makeToken(match));
+  }
+  if (links) {
+    out = out.replace(/(?<![(\["'=@])https?:\/\/[^\s<>)\]"'`]+/gi, (match) => {
+      if (match.includes(`@@${prefix}`)) return match;
+      // 去掉句末常见紧贴标点，避免把句尾标点吞进 URL token
+      const clean = match.replace(/[.,;:!?。，；：！？]+$/, "");
+      const suffix = match.slice(clean.length);
+      return clean ? `${makeToken(clean)}${suffix}` : match;
+    });
   }
 
   return { text: out, tokens };
@@ -1059,4 +1080,127 @@ export function mergePdfLineBreaks(str) {
   }
 
   return out.join("\n");
+}
+
+const PURE_MD_IMAGE_RE = /^!\[(?:[^\]\n\\]|\\.)*\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)$/;
+const PURE_REF_IMAGE_RE = /^!\[(?:[^\]\n\\]|\\.)*\]\[[^\]\n]*\]$/;
+const PURE_LINKED_IMAGE_RE = /^\[!\[(?:[^\]\n\\]|\\.)*\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)$/;
+const PURE_WIKI_EMBED_RE = /^!\[\[[^\]\n]+\]\]$/;
+const PURE_HTML_MEDIA_RE =
+  /^(?:<img\b[^>]*\/?>|<video\b[\s\S]*?<\/video>|<audio\b[\s\S]*?<\/audio>|<iframe\b[\s\S]*?<\/iframe>|<svg\b[\s\S]*?<\/svg>|<br\s*\/?>|<hr\s*\/?>)$/i;
+const PURE_BLOCK_MATH_RE = /^(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\])$/;
+const PURE_INLINE_MATH_RE = /^(?:\$(?!\$)(?!\s)[^\n$]+?(?<!\s)\$|\\\([^\n]+?\\\))$/;
+const PURE_FENCED_CODE_RE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\1[ \t]*$/;
+const PURE_INLINE_CODE_RE = /^(`+)(?!`)(?:(?!\1)[^\n])+?\1$/;
+const PURE_URL_RE = /^(?:<(?:https?|ftp|mailto|file):\/\/[^>\s]+>|(?:https?|ftp|file):\/\/\S+|mailto:\S+|www\.\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})$/i;
+const PURE_PATH_RE = /^(?:[A-Za-z]:[\\/][^\s]+|\/(?:Users|home|var|etc|opt|tmp|mnt|Volumes)\/[^\s]+|\.{1,2}\/[^\s]+)$/;
+const PURE_HR_RE = /^(?:[-*_][ \t]*){3,}$/;
+const PURE_HTML_COMMENT_RE = /^<!--[\s\S]*?-->$/;
+const PURE_TAG_LIST_RE = /^(?:#[\p{L}\p{N}_/-]+(?:[ \t]+|$))+$/u;
+const PURE_WIKI_LINK_RE = /^\[\[([^\]\n]+)\]\]$/;
+const PURE_MD_LINK_RE = /^\[((?:[^\]\n\\]|\\.)*)\]\(((?:[^()\n\\]|\\.|\([^()\n]*\))+)\)$/;
+const MEDIA_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg|bmp|ico|avif|heic|mp4|webm|mov|mp3|wav|ogg|m4a|flac|pdf)$/i;
+
+/**
+ * 选区内容语义分类器（用于决定自动划词是否应该触发翻译，防止点击图片/公式/代码块/URL 误弹弹窗）：
+ * 返回 { translatable: boolean, kind: "text"|"mixed"|"link"|"image"|"math"|"code"|"url"|"wikilink"|"symbol"|"empty", reason?: string }
+ */
+export function classifySelectionContent(raw, { splitChar = "" } = {}) {
+  const s = normalizeText(raw, { splitChar });
+  if (!s) {
+    return { translatable: false, kind: "empty", reason: "empty" };
+  }
+
+  // 1. 整段均为图片 / 媒体嵌入（例如点击 Morz 中的 ![alt](assets/pasted.webp)、![[photo.png]]、徽章图 [![...](...)](...) 或引用图 ![alt][id]）
+  const nonEmptyLines = s.split("\n").map((l) => l.trim()).filter(Boolean);
+  if (
+    nonEmptyLines.length > 0 &&
+    nonEmptyLines.every(
+      (l) =>
+        PURE_MD_IMAGE_RE.test(l) ||
+        PURE_REF_IMAGE_RE.test(l) ||
+        PURE_LINKED_IMAGE_RE.test(l) ||
+        PURE_WIKI_EMBED_RE.test(l) ||
+        PURE_HTML_MEDIA_RE.test(l)
+    )
+  ) {
+    return { translatable: false, kind: "image", reason: "image" };
+  }
+  if (PURE_HTML_MEDIA_RE.test(s)) {
+    return { translatable: false, kind: "image", reason: "image" };
+  }
+
+  // 2. 纯数学公式（$...$ / $$...$$ / \[...\] / \(...\) / ```math ... ```）
+  if (PURE_BLOCK_MATH_RE.test(s) || PURE_INLINE_MATH_RE.test(s)) {
+    return { translatable: false, kind: "math", reason: "math" };
+  }
+  if (/^(`{3,}|~{3,})\s*(?:math|latex|tex)\b[^\n]*\n[\s\S]*?\n\1[ \t]*$/i.test(s)) {
+    return { translatable: false, kind: "math", reason: "math" };
+  }
+
+  // 3. 纯围栏代码块或纯行内代码
+  if (PURE_FENCED_CODE_RE.test(s) || PURE_INLINE_CODE_RE.test(s)) {
+    return { translatable: false, kind: "code", reason: "code" };
+  }
+
+  // 4. 纯 URL / 邮箱 / 本地文件路径
+  if (nonEmptyLines.every((l) => PURE_URL_RE.test(l) || PURE_PATH_RE.test(l))) {
+    return { translatable: false, kind: "url", reason: "url" };
+  }
+
+  // 5. 纯分隔线 / HTML 注释 / 标签集合
+  if (PURE_HR_RE.test(s) || PURE_HTML_COMMENT_RE.test(s) || PURE_TAG_LIST_RE.test(s)) {
+    return { translatable: false, kind: "symbol", reason: "symbol" };
+  }
+
+  // 6. 纯 Wiki 双链 [[target]] 或 [[target|alias]]：若是文件/日期/锚点则不翻译；若有可读别名/自然词允许翻译
+  const wikiM = s.match(PURE_WIKI_LINK_RE);
+  if (wikiM) {
+    const inner = wikiM[1].trim();
+    const pipeIdx = inner.indexOf("|");
+    const visible = (pipeIdx >= 0 ? inner.slice(pipeIdx + 1) : inner).trim();
+    if (
+      !visible ||
+      visible.startsWith("#") ||
+      MEDIA_EXT_RE.test(inner.split("|")[0].trim()) ||
+      /^\d{4}[-/.]\d{1,2}(?:[-/.]\d{1,2})?$/.test(visible) ||
+      !/\p{L}/u.test(visible)
+    ) {
+      return { translatable: false, kind: "wikilink", reason: "wikilink" };
+    }
+    return { translatable: true, kind: "link" };
+  }
+
+  // 7. 纯 Markdown 链接 [label](url)：仅当 label 是自然语言且非 URL 时允许翻译
+  const linkM = s.match(PURE_MD_LINK_RE);
+  if (linkM) {
+    const label = linkM[1].trim();
+    if (!label || PURE_URL_RE.test(label) || PURE_PATH_RE.test(label) || !/\p{L}/u.test(label)) {
+      return { translatable: false, kind: "url", reason: "url" };
+    }
+    return { translatable: true, kind: "link" };
+  }
+
+  // 8. 综合残余自然语言检验：剥离所有不可译语法后若已无任何字母字符（例如纯数字/公式+图片组合/纯符号）则拦截
+  const { text: protectedStr, tokens } = protectMarkdown(s);
+  const residual = protectedStr
+    .replace(/@@MZT[A-Z0-9_]*\d+@@/g, " ")
+    .replace(/\[((?:[^\]\n\\]|\\.)*)\]\(\s*\)/g, "$1");
+  if (!/\p{L}/u.test(residual)) {
+    // 推断主类型用于提示
+    const hasImg = tokens.some((t) => /^!\[/.test(t.raw) || /^<img\b/i.test(t.raw));
+    if (hasImg) return { translatable: false, kind: "image", reason: "image" };
+    const hasMath = tokens.some((t) => /^\$/.test(t.raw));
+    if (hasMath) return { translatable: false, kind: "math", reason: "math" };
+    const hasCode = tokens.some((t) => /^[`~]/.test(t.raw));
+    if (hasCode) return { translatable: false, kind: "code", reason: "code" };
+    const hasUrl = tokens.some((t) => /^(?:https?:\/\/|<https?:\/\/)/i.test(t.raw));
+    if (hasUrl) return { translatable: false, kind: "url", reason: "url" };
+    return { translatable: false, kind: "symbol", reason: "symbol" };
+  }
+
+  return {
+    translatable: true,
+    kind: tokens.length > 0 ? "mixed" : "text",
+  };
 }

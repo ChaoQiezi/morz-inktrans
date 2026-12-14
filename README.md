@@ -7,7 +7,7 @@
 <p><strong>专为 Morz（墨与纸）打造的划词翻译、专业词典与多引擎对照插件</strong></p>
 
 <p>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.2.0-C85A32?style=flat-square" alt="version 2.2.0" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.2.1-C85A32?style=flat-square" alt="version 2.2.1" /></a>
   <img src="https://img.shields.io/badge/engines-39_翻译_+_9_词典-2D3748?style=flat-square" alt="48 engines" />
   <img src="https://img.shields.io/badge/Morz-桌面端_%26_Web-334155?style=flat-square" alt="Morz Desktop & Web" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4B5563?style=flat-square" alt="MIT License" /></a>
@@ -44,7 +44,7 @@
     </td>
     <td width="50%" valign="top">
       <h3>专为学术论文与 Markdown 打磨</h3>
-      <p>从 PDF 复制段落时，自动合并句中多余硬换行并修复英文断词连字符（如 <code>vege-\ntation</code> → <code>vegetation</code>）；翻译前无损保护代码块、行内代码、<code>$...$</code> / <code>$$...$$</code> 数学公式与 <code>[[双链]]</code>，译完原样归位。</p>
+      <p>从 PDF 复制段落时，自动合并句中多余硬换行并修复英文断词连字符（如 <code>vege-\ntation</code> → <code>vegetation</code>）；翻译前无损保护公式、代码、图片与链接，译文内实时渲染 LaTeX 公式与 Markdown 样式，点击图片或纯公式绝不误弹窗。</p>
     </td>
   </tr>
   <tr>

@@ -21,11 +21,11 @@ import {
 } from "./dom.js";
 
 const POPUP_SIZE_STORAGE_KEY = "popup_size";
-const VIEWPORT_MARGIN = 8;
+const VIEWPORT_MARGIN = 10;
 const MIN_POPUP_WIDTH = 280;
-const MIN_POPUP_HEIGHT = 140;
-const DEFAULT_MAX_ADAPTIVE_WIDTH = 520;
-const ZOTERO_ASPECT_RATIO = 0.75;
+const MIN_POPUP_HEIGHT = 148;
+const DEFAULT_MAX_ADAPTIVE_WIDTH = 680;
+const GOLDEN_HEIGHT_RATIO = 0.68;
 
 const SHORT_LANG_ZH = {
   auto: "自动",
@@ -175,6 +175,140 @@ function getViewportSize() {
     document.documentElement?.clientHeight ||
     768;
   return { vw, vh };
+}
+
+function getSafeViewportBounds() {
+  const { vw, vh } = getViewportSize();
+  let bottomBarHeight = 0;
+  try {
+    const sb = typeof document !== "undefined" ? document.querySelector(".statusbar, .morz-statusbar") : null;
+    if (sb && typeof sb.getBoundingClientRect === "function") {
+      const r = sb.getBoundingClientRect();
+      if (r.height > 0 && r.height <= 64 && r.bottom >= vh - 4) {
+        bottomBarHeight = Math.ceil(r.height);
+      }
+    }
+  } catch {
+    bottomBarHeight = 0;
+  }
+  const safeLeft = VIEWPORT_MARGIN;
+  const safeRight = VIEWPORT_MARGIN;
+  const safeTop = VIEWPORT_MARGIN;
+  const safeBottom = VIEWPORT_MARGIN + bottomBarHeight;
+  return {
+    vw,
+    vh,
+    safeLeft,
+    safeRight,
+    safeTop,
+    safeBottom,
+    usableW: Math.max(MIN_POPUP_WIDTH, vw - safeLeft - safeRight),
+    usableH: Math.max(MIN_POPUP_HEIGHT, vh - safeTop - safeBottom),
+  };
+}
+
+function estimateVisualTextUnits(text) {
+  const s = String(text ?? "");
+  if (!s) return 0;
+  let units = 0;
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code === 10) {
+      units += 14;
+    } else if (code > 0x2e7f) {
+      units += 1;
+    } else {
+      units += 0.52;
+    }
+  }
+  return Math.round(units);
+}
+
+/**
+ * 分档黄金行宽计算：
+ * 短词/短句保持紧凑精致（300~360px），长段落与学术公式平滑展宽（最高 680px）并控制高度，避免拉成细长条。
+ */
+function computeAdaptiveMetrics(task, cfg, usableW, usableH) {
+  if (cfg?.hidePopupTextarea) {
+    return {
+      initialW: Math.min(usableW, 320),
+      maxW: Math.min(usableW, 340),
+      maxH: Math.min(usableH, 160),
+    };
+  }
+
+  const text = String(task?.result || task?.dict?.summaryText || "");
+  const rawText = String(task?.raw || "");
+  const isWaitingOrLoading = task?.status === "loading" || task?.status === "waiting";
+  const measureSrc = text || (isWaitingOrLoading ? rawText : "");
+  const units = estimateVisualTextUnits(measureSrc);
+  const isDict = Boolean(task?.dict);
+  const isPairs = Array.isArray(task?.pairs) && task.pairs.length > 0;
+  const hasWideBlock =
+    /(?:\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|```|~~~)/.test(text) ||
+    /\\(?:frac|dfrac|sum|int|begin\{)/.test(text);
+
+  const hardMaxW = Math.min(DEFAULT_MAX_ADAPTIVE_WIDTH, usableW, Math.max(MIN_POPUP_WIDTH, Math.floor(usableW * 0.78)));
+  const hardMaxH = Math.min(usableH, Math.max(MIN_POPUP_HEIGHT, Math.min(480, Math.floor(usableH * 0.64))));
+
+  if (isPairs) {
+    return {
+      initialW: clamp(500, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 640),
+      maxH: Math.min(hardMaxH, 440),
+    };
+  }
+
+  if (isDict) {
+    const dictRich =
+      (task.dict?.examples?.length || 0) > 0 ||
+      (task.dict?.phrases?.length || 0) > 2 ||
+      (task.dict?.meanings?.length || 0) > 3;
+    return {
+      initialW: clamp(dictRich ? 410 : 368, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 480),
+      maxH: Math.min(hardMaxH, 410),
+    };
+  }
+
+  if (hasWideBlock || units > 420) {
+    return {
+      initialW: clamp(560, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: hardMaxW,
+      maxH: hardMaxH,
+    };
+  }
+
+  if (units > 210) {
+    return {
+      initialW: clamp(500, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 620),
+      maxH: Math.min(hardMaxH, 410),
+    };
+  }
+
+  if (units > 90) {
+    return {
+      initialW: clamp(430, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 530),
+      maxH: Math.min(hardMaxH, 350),
+    };
+  }
+
+  if (units > 28) {
+    return {
+      initialW: clamp(360, MIN_POPUP_WIDTH, hardMaxW),
+      maxW: Math.min(hardMaxW, 430),
+      maxH: Math.min(hardMaxH, 290),
+    };
+  }
+
+  // 极短词组或半句：精致紧凑，绝不拉宽成空箱子
+  return {
+    initialW: clamp(304, MIN_POPUP_WIDTH, hardMaxW),
+    maxW: Math.min(hardMaxW, 356),
+    maxH: Math.min(hardMaxH, 240),
+  };
 }
 
 function clamp(val, min, max) {
@@ -815,7 +949,26 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
   if (typeof globalThis.ResizeObserver === "function") {
     try {
       bodyResizeObserver = new globalThis.ResizeObserver(() => {
+        if (!visible || disposed || activeResizeCleanup) return;
         updateOverflowState();
+        // 内容异步撑高（如 MathJax SVG、图片/字体回流、抽屉展开）时确保弹窗绝不越出视口四边
+        const bounds = getSafeViewportBounds();
+        const box = measurePopupBox();
+        if (
+          box.top + box.height > bounds.vh - bounds.safeBottom + 1 ||
+          box.left + box.width > bounds.vw - bounds.safeRight + 1 ||
+          box.top < bounds.safeTop - 1 ||
+          box.left < bounds.safeLeft - 1
+        ) {
+          if (userDragged) {
+            clampPosition();
+          } else if (lastAnchorRect) {
+            positionNearAnchor(lastAnchorRect);
+          } else {
+            clampPosition();
+          }
+          updateOverflowState();
+        }
       });
       bodyResizeObserver.observe(bodyEl);
       bodyResizeObserver.observe(resultSlotEl);
@@ -843,22 +996,39 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
   }
 
   function positionMoreMenu() {
-    const { vh } = getViewportSize();
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom } = getSafeViewportBounds();
     const footRect = footEl.getBoundingClientRect?.();
+    const popupRect = popupEl.getBoundingClientRect?.();
     const footHeight = footRect?.height || 34;
-    const spaceAbove = footRect && footRect.top > 0 ? footRect.top - VIEWPORT_MARGIN - 6 : 300;
-    const spaceBelow = footRect && footRect.bottom > 0 ? vh - footRect.bottom - VIEWPORT_MARGIN - 6 : 0;
+    const spaceAbove = footRect && footRect.top > 0 ? footRect.top - safeTop - 6 : 300;
+    const spaceBelow = footRect && footRect.bottom > 0 ? vh - safeBottom - footRect.bottom - 6 : 0;
 
     if (spaceAbove < 170 && spaceBelow > spaceAbove) {
       moreMenuEl.classList.add("is-downward");
       moreMenuEl.style.bottom = "";
       moreMenuEl.style.top = "calc(100% + 6px)";
-      moreMenuEl.style.maxHeight = `${Math.max(140, Math.min(340, Math.floor(spaceBelow)))}px`;
+      moreMenuEl.style.maxHeight = `${Math.max(132, Math.min(340, Math.floor(spaceBelow)))}px`;
     } else {
       moreMenuEl.classList.remove("is-downward");
       moreMenuEl.style.top = "";
       moreMenuEl.style.bottom = `${Math.round(footHeight + 6)}px`;
-      moreMenuEl.style.maxHeight = `${Math.max(140, Math.min(340, Math.floor(spaceAbove)))}px`;
+      moreMenuEl.style.maxHeight = `${Math.max(132, Math.min(340, Math.floor(spaceAbove)))}px`;
+    }
+
+    // 水平防溢出：避免弹窗贴左侧时「更多」菜单向左超出屏幕
+    if (popupRect && popupRect.width > 0) {
+      const menuW = moreMenuEl.offsetWidth || 196;
+      const rightEdge = popupRect.right - 6;
+      if (rightEdge - menuW < safeLeft) {
+        moreMenuEl.style.right = "auto";
+        moreMenuEl.style.left = `${Math.max(6, Math.round(safeLeft - popupRect.left))}px`;
+      } else if (rightEdge > vw - safeRight) {
+        moreMenuEl.style.left = "auto";
+        moreMenuEl.style.right = `${Math.max(6, Math.round(popupRect.right - (vw - safeRight)))}px`;
+      } else {
+        moreMenuEl.style.left = "";
+        moreMenuEl.style.right = "";
+      }
     }
   }
 
@@ -1434,6 +1604,8 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
         if (cursorEl.textContent !== nextText) {
           cursorEl.textContent = nextText;
           updateOverflowState();
+          // 流式增量文本不断增长时动态重算宽度并夹紧视口，避免从屏幕底部顶出
+          scheduleLayoutAdjust();
         }
         return;
       }
@@ -1486,6 +1658,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       onOpenSettings: () => handleOpenSettings(),
       onSwitchService: () => handleSwitchServiceGuide(),
       onTranslateNow: () => handleManualTranslate(),
+      onAsyncLayout: () => scheduleLayoutAdjust(),
     });
 
     resultSlotEl.textContent = "";
@@ -1570,25 +1743,39 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
 
   // ───────────────────────────── 尺寸自适应与视口定位 ───────────────────────
 
+  let currentTierMaxH = 440;
+
   function applyStoredSize() {
     if (!userResizedSize) return;
-    const { vw, vh } = getViewportSize();
-    const w = clamp(userResizedSize.width, MIN_POPUP_WIDTH, Math.max(MIN_POPUP_WIDTH, vw - VIEWPORT_MARGIN * 2));
-    const h = clamp(userResizedSize.height, MIN_POPUP_HEIGHT, Math.max(MIN_POPUP_HEIGHT, vh - VIEWPORT_MARGIN * 2));
+    const { usableW, usableH } = getSafeViewportBounds();
+    const w = clamp(userResizedSize.width, MIN_POPUP_WIDTH, usableW);
+    const h = clamp(userResizedSize.height, MIN_POPUP_HEIGHT, usableH);
+    currentTierMaxH = usableH;
     popupEl.classList.add("is-resized");
     popupEl.style.width = `${Math.round(w)}px`;
     popupEl.style.height = `${Math.round(h)}px`;
+    popupEl.style.maxHeight = `${Math.round(usableH)}px`;
   }
 
   /**
-   * Zotero 0.75 高宽比自适应尺寸算法：
-   * 未开启 keepPopupSize 且当前会话未手动缩放时，按 scrollHeight / scrollWidth > 0.75 渐进加宽并限制在视口内。
+   * 分档黄金行宽 + 长宽比自适应算法：
+   * - 短词/短句保持紧凑精致（~304-360px），避免浪费屏幕；
+   * - 长段落/公式/多句对照优先横向舒展（最高 680px），使高宽比维持 ≤ 0.68 舒适横卡，绝不拉成细长条；
+   * - 始终严格受限于当前安全视口宽高。
    */
   function applyAdaptiveSize() {
     if (!visible || disposed) return;
     const cfg = getSettings();
 
-    if (sessionResized) return;
+    if (sessionResized) {
+      const { usableW, usableH } = getSafeViewportBounds();
+      const curW = parseFloat(popupEl.style.width);
+      const curH = parseFloat(popupEl.style.height);
+      if (Number.isFinite(curW) && curW > usableW) popupEl.style.width = `${Math.round(usableW)}px`;
+      if (Number.isFinite(curH) && curH > usableH) popupEl.style.height = `${Math.round(usableH)}px`;
+      popupEl.style.maxHeight = `${Math.round(usableH)}px`;
+      return;
+    }
     if (cfg.keepPopupSize && userResizedSize) {
       applyStoredSize();
       return;
@@ -1597,36 +1784,25 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     popupEl.classList.remove("is-resized");
     popupEl.style.height = "";
 
-    const { vw } = getViewportSize();
-    const maxW = Math.min(DEFAULT_MAX_ADAPTIVE_WIDTH, Math.max(MIN_POPUP_WIDTH, vw - 24));
+    const { usableW, usableH } = getSafeViewportBounds();
+    const metrics = computeAdaptiveMetrics(currentTask, cfg, usableW, usableH);
+    currentTierMaxH = metrics.maxH;
 
-    if (cfg.hidePopupTextarea) {
-      popupEl.style.width = `${Math.min(maxW, 320)}px`;
-      return;
-    }
-
-    // 根据内容形态给出合理初始宽度
-    const resLen = String(currentTask?.result || currentTask?.dict?.summaryText || "").length;
-    let w = 320;
-    if (currentTask?.dict) {
-      w = 360;
-    } else if (Array.isArray(currentTask?.pairs) && currentTask.pairs.length > 0) {
-      w = 400;
-    } else if (resLen > 240) {
-      w = 440;
-    } else if (resLen > 90) {
-      w = 380;
-    }
-    w = clamp(w, MIN_POPUP_WIDTH, maxW);
+    let w = clamp(metrics.initialW, MIN_POPUP_WIDTH, metrics.maxW);
     popupEl.style.width = `${Math.round(w)}px`;
+    popupEl.style.maxHeight = `${Math.round(metrics.maxH)}px`;
 
-    // Zotero 0.75 高宽比迭代扩展（在真实浏览器测量 scrollHeight / scrollWidth）
+    if (cfg.hidePopupTextarea) return;
+
+    // 真实浏览器下按高宽比 ≤ 0.68 迭代渐进加宽（长段自然展宽成横向卡片，短句立即停止）
     for (let iter = 0; iter < 8; iter++) {
       const sh = bodyEl.scrollHeight || 0;
-      const sw = bodyEl.scrollWidth || bodyEl.clientWidth || 0;
+      const sw = bodyEl.clientWidth || w;
       if (sh <= 0 || sw <= 0) break;
-      if (sh / sw > ZOTERO_ASPECT_RATIO && w < maxW) {
-        w = Math.min(maxW, Math.round(w * 1.18 + 20));
+      const chromeH = 70;
+      const estTotalH = sh + chromeH;
+      if (estTotalH / w > GOLDEN_HEIGHT_RATIO && w < metrics.maxW) {
+        w = Math.min(metrics.maxW, Math.round(w * 1.15 + 24));
         popupEl.style.width = `${Math.round(w)}px`;
       } else {
         break;
@@ -1637,7 +1813,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
   function measurePopupBox() {
     const rect = popupEl.getBoundingClientRect?.() || { width: 0, height: 0, left: 0, top: 0 };
     const width = rect.width || parseFloat(popupEl.style.width) || 340;
-    const height = rect.height || parseFloat(popupEl.style.height) || 220;
+    const height = rect.height || parseFloat(popupEl.style.height) || 200;
     const left = Number.isFinite(rect.left) && rect.width ? rect.left : parseFloat(popupEl.style.left) || VIEWPORT_MARGIN;
     const top = Number.isFinite(rect.top) && rect.height ? rect.top : parseFloat(popupEl.style.top) || VIEWPORT_MARGIN;
     return { width, height, left, top };
@@ -1645,49 +1821,108 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
 
   function clampPosition() {
     if (!visible || disposed) return;
-    const { vw, vh } = getViewportSize();
-    const { width, height, left, top } = measurePopupBox();
-    const nextLeft = clamp(left, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - width - VIEWPORT_MARGIN));
-    const nextTop = clamp(top, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - height - VIEWPORT_MARGIN));
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom, usableW, usableH } = getSafeViewportBounds();
+    let { width, height, left, top } = measurePopupBox();
+
+    if (width > usableW) {
+      width = usableW;
+      popupEl.style.width = `${Math.round(width)}px`;
+    }
+    if (height > usableH) {
+      popupEl.style.maxHeight = `${Math.round(usableH)}px`;
+      if (popupEl.style.height) popupEl.style.height = `${Math.round(usableH)}px`;
+      height = Math.min(height, usableH);
+    }
+
+    const nextLeft = clamp(left, safeLeft, Math.max(safeLeft, vw - safeRight - width));
+    const nextTop = clamp(top, safeTop, Math.max(safeTop, vh - safeBottom - height));
     popupEl.style.left = `${Math.round(nextLeft)}px`;
     popupEl.style.top = `${Math.round(nextTop)}px`;
   }
 
+  /**
+   * 视口四边严格防溢出定位：
+   * - 水平：优先左对齐选区，右侧空间不足时右对齐选区，并强夹紧在 [safeLeft, vw - safeRight - pw]
+   * - 垂直：优先下方 -> 不够则翻转至上方 -> 两侧均紧时择优并动态收紧 maxHeight，确保底栏永远完整可见！
+   */
   function positionNearAnchor(anchorRect) {
     if (!visible || disposed) return;
-    const { vw, vh } = getViewportSize();
-    const { width: pw, height: ph } = measurePopupBox();
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom, usableW, usableH } = getSafeViewportBounds();
+
+    // 先恢复当前档位最大高度上限，以便准确测量自然高度
+    const baseMaxH = sessionResized ? usableH : Math.min(usableH, currentTierMaxH || usableH);
+    if (!sessionResized) {
+      popupEl.style.maxHeight = `${Math.round(baseMaxH)}px`;
+    }
+
+    let { width: pw, height: ph } = measurePopupBox();
+    if (pw > usableW) {
+      pw = usableW;
+      popupEl.style.width = `${Math.round(pw)}px`;
+    }
 
     if (!anchorRect || typeof anchorRect !== "object") {
-      const left = clamp((vw - pw) / 2, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - pw - VIEWPORT_MARGIN));
-      const top = clamp(vh * 0.25, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - ph - VIEWPORT_MARGIN));
+      const effH = Math.min(ph, usableH);
+      const left = clamp((vw - pw) / 2, safeLeft, Math.max(safeLeft, vw - safeRight - pw));
+      const top = clamp(vh * 0.22, safeTop, Math.max(safeTop, vh - safeBottom - effH));
       popupEl.style.left = `${Math.round(left)}px`;
       popupEl.style.top = `${Math.round(top)}px`;
       return;
     }
 
+    const gap = 8;
     const aLeft = Number.isFinite(anchorRect.left) ? anchorRect.left : vw / 2 - pw / 2;
+    const aRight = Number.isFinite(anchorRect.right) ? anchorRect.right : aLeft + 24;
     const aTop = Number.isFinite(anchorRect.top) ? anchorRect.top : vh / 3;
     const aBottom = Number.isFinite(anchorRect.bottom) ? anchorRect.bottom : aTop + 20;
 
-    const gap = 8;
-    let left = clamp(aLeft, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vw - pw - VIEWPORT_MARGIN));
-    let top = aBottom + gap;
-
-    if (top + ph > vh - VIEWPORT_MARGIN) {
-      const aboveTop = aTop - ph - gap;
-      if (aboveTop >= VIEWPORT_MARGIN) {
-        top = aboveTop;
-      } else {
-        // 上下空间均紧张时选空间更大的一侧并夹紧视口
-        const spaceBelow = vh - aBottom;
-        const spaceAbove = aTop;
-        top =
-          spaceAbove > spaceBelow
-            ? VIEWPORT_MARGIN
-            : clamp(vh - ph - VIEWPORT_MARGIN, VIEWPORT_MARGIN, Math.max(VIEWPORT_MARGIN, vh - ph - VIEWPORT_MARGIN));
-      }
+    // 1) 水平定位：先试左对齐选区；若右侧越界则优先右对齐选区右端，再强夹紧在左右安全边距内
+    let left = aLeft;
+    if (left + pw > vw - safeRight) {
+      left = Math.min(aRight, vw - safeRight) - pw;
     }
+    left = clamp(left, safeLeft, Math.max(safeLeft, vw - safeRight - pw));
+
+    // 2) 垂直定位：先算选区下方与上方的真实安全可用高度（已扣除 Morz 底部状态栏）
+    const availBelow = Math.floor(vh - safeBottom - (aBottom + gap));
+    const availAbove = Math.floor(aTop - gap - safeTop);
+    let top;
+
+    if (ph <= availBelow) {
+      // 下方完整容纳
+      top = aBottom + gap;
+    } else if (ph <= availAbove) {
+      // 选区偏底时平滑翻转至选区上方
+      top = aTop - ph - gap;
+    } else if (availBelow >= availAbove && availBelow >= MIN_POPUP_HEIGHT) {
+      // 下方更大且足够放下最小阅读高度：贴下方并收紧 maxHeight，绝不溢出底边
+      const cappedH = Math.min(baseMaxH, availBelow);
+      if (!sessionResized) popupEl.style.maxHeight = `${Math.round(cappedH)}px`;
+      const actualH = Math.min(measurePopupBox().height, cappedH);
+      top = clamp(aBottom + gap, safeTop, Math.max(safeTop, vh - safeBottom - actualH));
+    } else if (availAbove >= MIN_POPUP_HEIGHT) {
+      // 上方更大且足够放下最小阅读高度：翻到上方并收紧 maxHeight，底边紧贴选区上缘
+      const cappedH = Math.min(baseMaxH, availAbove);
+      if (!sessionResized) popupEl.style.maxHeight = `${Math.round(cappedH)}px`;
+      const actualH = Math.min(measurePopupBox().height, cappedH);
+      top = clamp(aTop - actualH - gap, safeTop, Math.max(safeTop, vh - safeBottom - actualH));
+    } else {
+      // 超高跨屏选区导致上下净空都极小：允许轻度叠放于选区之上，但四边严格落在安全视口内
+      const cappedH = Math.min(baseMaxH, usableH);
+      if (!sessionResized) popupEl.style.maxHeight = `${Math.round(cappedH)}px`;
+      const actualH = Math.min(measurePopupBox().height, cappedH);
+      top =
+        availAbove >= availBelow
+          ? safeTop
+          : clamp(vh - safeBottom - actualH, safeTop, Math.max(safeTop, vh - safeBottom - actualH));
+    }
+
+    // 最终不变量校验（双重保险：绝不超出视口四边）
+    const finalBox = measurePopupBox();
+    const maxAllowedTop = Math.max(safeTop, vh - safeBottom - Math.min(finalBox.height, usableH));
+    const maxAllowedLeft = Math.max(safeLeft, vw - safeRight - Math.min(finalBox.width, usableW));
+    top = clamp(top, safeTop, maxAllowedTop);
+    left = clamp(left, safeLeft, maxAllowedLeft);
 
     popupEl.style.left = `${Math.round(left)}px`;
     popupEl.style.top = `${Math.round(top)}px`;
@@ -1762,17 +1997,17 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     headEl.classList.add("is-dragging");
 
     const onMove = (ev) => {
-      const { vw, vh } = getViewportSize();
+      const { vw, vh, safeLeft, safeRight, safeTop, safeBottom } = getSafeViewportBounds();
       const cur = measurePopupBox();
       const nx = clamp(
         startLeft + (ev.clientX - startX),
-        VIEWPORT_MARGIN,
-        Math.max(VIEWPORT_MARGIN, vw - cur.width - VIEWPORT_MARGIN)
+        safeLeft,
+        Math.max(safeLeft, vw - safeRight - cur.width)
       );
       const ny = clamp(
         startTop + (ev.clientY - startY),
-        VIEWPORT_MARGIN,
-        Math.max(VIEWPORT_MARGIN, vh - cur.height - VIEWPORT_MARGIN)
+        safeTop,
+        Math.max(safeTop, vh - safeBottom - cur.height)
       );
       popupEl.style.left = `${Math.round(nx)}px`;
       popupEl.style.top = `${Math.round(ny)}px`;
@@ -1816,15 +2051,16 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     popupEl.style.height = `${latestH}px`;
 
     const onMove = (ev) => {
-      const { vw, vh } = getViewportSize();
+      const { vw, vh, safeRight, safeBottom } = getSafeViewportBounds();
       const curLeft = parseFloat(popupEl.style.left) || box.left || VIEWPORT_MARGIN;
       const curTop = parseFloat(popupEl.style.top) || box.top || VIEWPORT_MARGIN;
-      const maxW = Math.max(MIN_POPUP_WIDTH, vw - curLeft - VIEWPORT_MARGIN);
-      const maxH = Math.max(MIN_POPUP_HEIGHT, vh - curTop - VIEWPORT_MARGIN);
+      const maxW = Math.max(MIN_POPUP_WIDTH, vw - safeRight - curLeft);
+      const maxH = Math.max(MIN_POPUP_HEIGHT, vh - safeBottom - curTop);
       latestW = Math.round(clamp(startW + (ev.clientX - startX), MIN_POPUP_WIDTH, maxW));
       latestH = Math.round(clamp(startH + (ev.clientY - startY), MIN_POPUP_HEIGHT, maxH));
       popupEl.style.width = `${latestW}px`;
       popupEl.style.height = `${latestH}px`;
+      popupEl.style.maxHeight = `${Math.round(maxH)}px`;
       sessionResized = true;
       updateOverflowState();
     };
@@ -1995,6 +2231,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       bodyEl.scrollTop = 0;
     }
 
+    const prevResultSig = lastResultSig;
     updateHeaderMeta(currentTask);
     updateSelectors(currentTask);
     updateRawSection(currentTask);
@@ -2003,7 +2240,8 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
 
     if (visible) {
       const statusChanged = prevStatus !== currentTask?.status;
-      if (statusChanged || prevTaskId !== currentTask?.id) {
+      const contentChanged = lastResultSig !== prevResultSig;
+      if (statusChanged || contentChanged || prevTaskId !== currentTask?.id) {
         applyAdaptiveSize();
         if (userDragged) {
           clampPosition();
@@ -2012,6 +2250,8 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
         } else {
           clampPosition();
         }
+        // 在下一帧 DOM 完成重排后再复校一次位置，彻底消除首次测量 height 偏小导致的底边越界
+        scheduleLayoutAdjust();
       }
       updateOverflowState();
       scheduleOverflowCheck();
