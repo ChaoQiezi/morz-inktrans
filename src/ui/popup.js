@@ -19,6 +19,7 @@ import {
   renderTaskResultContent,
   copyText,
 } from "./dom.js";
+import { notifyPlugin, TRIGGER_BADGE_Z_INDEX } from "./overlay.js";
 
 const POPUP_SIZE_STORAGE_KEY = "popup_size";
 const VIEWPORT_MARGIN = 10;
@@ -228,7 +229,7 @@ function estimateVisualTextUnits(text) {
  * 分档黄金行宽计算：
  * 短词/短句保持紧凑精致（300~360px），长段落与学术公式平滑展宽（最高 680px）并控制高度，避免拉成细长条。
  */
-function computeAdaptiveMetrics(task, cfg, usableW, usableH) {
+function computeAdaptiveMetrics(task, cfg, usableW, usableH, { dictExpanded = false } = {}) {
   if (cfg?.hidePopupTextarea) {
     return {
       initialW: Math.min(usableW, 320),
@@ -260,14 +261,24 @@ function computeAdaptiveMetrics(task, cfg, usableW, usableH) {
   }
 
   if (isDict) {
+    const progressiveCompact = cfg?.dictProgressiveDisclosure !== false && !dictExpanded;
+    if (progressiveCompact) {
+      // 第一层：极简单词速览（音标 + 核心释义 + 底部胶囊），小巧精致不遮挡阅读正文
+      return {
+        initialW: clamp(316, MIN_POPUP_WIDTH, hardMaxW),
+        maxW: Math.min(hardMaxW, 368),
+        maxH: Math.min(hardMaxH, 260),
+      };
+    }
     const dictRich =
+      dictExpanded ||
       (task.dict?.examples?.length || 0) > 0 ||
       (task.dict?.phrases?.length || 0) > 2 ||
       (task.dict?.meanings?.length || 0) > 3;
     return {
-      initialW: clamp(dictRich ? 410 : 368, MIN_POPUP_WIDTH, hardMaxW),
+      initialW: clamp(dictRich ? 416 : 368, MIN_POPUP_WIDTH, hardMaxW),
       maxW: Math.min(hardMaxW, 480),
-      maxH: Math.min(hardMaxH, 410),
+      maxH: Math.min(hardMaxH, 420),
     };
   }
 
@@ -407,7 +418,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
   const notifyError = (err) => {
     try {
       const msg = err?.message || String(err || L(i18n, "err.unknown", "操作失败", "Action failed"));
-      ctx?.ui?.notice?.(msg, { kind: "error", timeout: 4500 });
+      notifyPlugin(ctx, msg, { kind: "error", timeout: 4500 });
     } catch {
       // 忽略通知异常
     }
@@ -866,6 +877,12 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     onClick: () => handleOpenDocTranslate(),
   });
 
+  const moreHelpItem = createMoreMenuItem({
+    icon: "help",
+    label: L(i18n, "menu.helpGuide", "使用帮助与新手指南", "Help & Quick Start"),
+    onClick: () => handleOpenHelp(),
+  });
+
   const moreSupportItem = createMoreMenuItem({
     icon: "coffee",
     label: L(i18n, "menu.supportSponsor", "支持与赞助 ☕", "Support & Sponsor ☕"),
@@ -892,6 +909,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     moreManageKeysItem,
     moreDocTranslateItem,
     el("div", { class: "mzt-popup-more-sep", role: "separator" }),
+    moreHelpItem,
     moreSupportItem
   );
 
@@ -1389,6 +1407,19 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     }
   }
 
+  function handleOpenHelp() {
+    closeMoreMenu();
+    const fn =
+      typeof actions.onOpenHelp === "function"
+        ? actions.onOpenHelp
+        : typeof actions.openHelp === "function"
+          ? actions.openHelp
+          : null;
+    if (fn) {
+      Promise.resolve(fn()).catch(notifyError);
+    }
+  }
+
   function handleOpenSupport() {
     const fn =
       typeof actions.onOpenSupport === "function"
@@ -1625,6 +1656,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       fontSize,
       lineHeight,
       cfg.showPlayBtn ? "1" : "0",
+      cfg.dictProgressiveDisclosure !== false ? "1" : "0",
       detectIsZh(i18n) ? "zh" : "en",
     ].join("\u001f");
 
@@ -1636,6 +1668,8 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       fontSize,
       lineHeight,
       showPlayBtn: Boolean(cfg.showPlayBtn),
+      progressiveDict: cfg.dictProgressiveDisclosure !== false,
+      settings: cfg,
       onPlayAudio: (url) => playUrlAudio(url),
       onLookupWord: (word) => {
         if (!word || typeof rt?.startTask !== "function") return;
@@ -1657,6 +1691,16 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       onCancel: () => rt?.cancelActiveTask?.(),
       onOpenSettings: () => handleOpenSettings(),
       onSwitchService: () => handleSwitchServiceGuide(),
+      onSwitchFree: async () => {
+        try {
+          await rt?.saveSettings?.({ translateService: "bing" });
+          if (currentTask?.raw && typeof rt?.retryTask === "function") {
+            await rt.retryTask(currentTask.id, { service: "bing", noCache: true, auto: false });
+          }
+        } catch (err) {
+          notifyError(err);
+        }
+      },
       onTranslateNow: () => handleManualTranslate(),
       onAsyncLayout: () => scheduleLayoutAdjust(),
     });
@@ -1785,7 +1829,8 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     popupEl.style.height = "";
 
     const { usableW, usableH } = getSafeViewportBounds();
-    const metrics = computeAdaptiveMetrics(currentTask, cfg, usableW, usableH);
+    const dictExpanded = Boolean(resultSlotEl.querySelector(".mzt-dict.is-expanded"));
+    const metrics = computeAdaptiveMetrics(currentTask, cfg, usableW, usableH, { dictExpanded });
     currentTierMaxH = metrics.maxH;
 
     let w = clamp(metrics.initialW, MIN_POPUP_WIDTH, metrics.maxW);
@@ -2094,7 +2139,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     if (!target || typeof target.closest !== "function") return false;
     return Boolean(
       target.closest(
-        ".mzt-popup, .mzt-dialog-card, .mzt-dialog-layer, .modal, .modal-backdrop, .palette-backdrop"
+        ".mzt-popup, .mzt-trigger-btn, .mzt-trigger-layer, .mzt-dialog-card, .mzt-dialog-layer, .mzt-toast-layer, .mzt-sponsor-nudge, .modal, .modal-backdrop, .palette-backdrop"
       )
     );
   }
@@ -2373,6 +2418,123 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     }
   }
 
+  // ───────────────────────────── 无打扰轻巧悬浮图标触发器（Issue 8） ──────────
+  let triggerLayerEl = null;
+  let triggerHoverTimer = null;
+  let triggerActivateFn = null;
+
+  function hideTriggerIcon() {
+    if (triggerHoverTimer !== null) {
+      clearTimeout(triggerHoverTimer);
+      triggerHoverTimer = null;
+    }
+    triggerActivateFn = null;
+    if (triggerLayerEl) {
+      try {
+        triggerLayerEl.remove();
+      } catch {
+        // 忽略
+      }
+      triggerLayerEl = null;
+    }
+  }
+
+  function isTriggerIconVisible() {
+    return Boolean(triggerLayerEl && triggerLayerEl.isConnected && !disposed);
+  }
+
+  function showTriggerIcon({ anchorRect, onActivate, behavior = "hover" } = {}) {
+    if (disposed || typeof document === "undefined" || !document.body) return false;
+    if (!anchorRect || typeof onActivate !== "function") return false;
+    hideTriggerIcon();
+    triggerActivateFn = onActivate;
+
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom } = getSafeViewportBounds();
+    const badgeSize = 26;
+    const rawRight = Number.isFinite(Number(anchorRect.right)) ? Number(anchorRect.right) : Number(anchorRect.left || 0);
+    const rawLeft = Number.isFinite(Number(anchorRect.left)) ? Number(anchorRect.left) : rawRight;
+    const rawTop = Number.isFinite(Number(anchorRect.top)) ? Number(anchorRect.top) : 0;
+    const rawBottom = Number.isFinite(Number(anchorRect.bottom)) ? Number(anchorRect.bottom) : rawTop + 18;
+
+    // 优先浮于选区末端右上方（不遮挡同行紧随其后的正文文字），顶部空间不足时自动落至右下方，并严格夹紧在安全视口内
+    let left = rawRight - 2;
+    if (left + badgeSize > vw - safeRight) {
+      left = rawLeft - badgeSize + 2;
+    }
+    left = clamp(left, safeLeft, Math.max(safeLeft, vw - safeRight - badgeSize));
+    let top = rawTop - badgeSize - 4;
+    if (top < safeTop) {
+      top = rawBottom + 5;
+    }
+    top = clamp(top, safeTop, Math.max(safeTop, vh - safeBottom - badgeSize));
+
+    const layer = el("div", {
+      class: "mzt-trigger-layer",
+      dataset: { plugin: "morz-translate" },
+      style: { zIndex: String(TRIGGER_BADGE_Z_INDEX) },
+    });
+
+    const isHoverMode = behavior !== "click";
+    const tipText = isHoverMode
+      ? L(i18n, "trigger.hoverTip", "悬停或点击翻译选中内容", "Hover or click to translate selection")
+      : L(i18n, "trigger.clickTip", "点击翻译选中内容", "Click to translate selection");
+
+    const fireActivate = () => {
+      const fn = triggerActivateFn;
+      hideTriggerIcon();
+      if (typeof fn === "function") {
+        fn();
+      }
+    };
+
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-trigger-btn",
+        title: tipText,
+        aria: { label: tipText },
+        style: {
+          left: `${Math.round(left)}px`,
+          top: `${Math.round(top)}px`,
+        },
+        on: {
+          mousedown: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          },
+          click: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            fireActivate();
+          },
+          mouseenter: () => {
+            if (!isHoverMode) return;
+            btn.classList.add("is-dwelling");
+            if (triggerHoverTimer !== null) clearTimeout(triggerHoverTimer);
+            triggerHoverTimer = setTimeout(() => {
+              triggerHoverTimer = null;
+              fireActivate();
+            }, 160);
+          },
+          mouseleave: () => {
+            btn.classList.remove("is-dwelling");
+            if (triggerHoverTimer !== null) {
+              clearTimeout(triggerHoverTimer);
+              triggerHoverTimer = null;
+            }
+          },
+        },
+      },
+      svgIcon("languages", 14)
+    );
+
+    layer.appendChild(btn);
+    document.body.appendChild(layer);
+    triggerLayerEl = layer;
+    return true;
+  }
+
   function getElement() {
     return popupEl;
   }
@@ -2387,6 +2549,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     moreMenuOpen = false;
     lastInsideInteractionTs = 0;
 
+    hideTriggerIcon();
     stopActiveDrag();
     stopActiveResize();
 
@@ -2444,6 +2607,9 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     update,
     hide,
     hideIfUnpinned,
+    showTriggerIcon,
+    hideTriggerIcon,
+    isTriggerIconVisible,
     isVisible,
     isPinned,
     isInteracting,

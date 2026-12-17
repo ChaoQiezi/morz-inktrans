@@ -12,10 +12,56 @@ import * as defaultServicesMod from "../services/index.js";
 
 const CACHE_STORAGE_KEY = "translation_cache";
 const HISTORY_STORAGE_KEY = "translation_history";
+const USAGE_STATS_STORAGE_KEY = "usage_stats";
+const ONBOARDING_STORAGE_KEY = "onboarding_seen";
+const SPONSOR_FIRST_COUNT = 35;
+const SPONSOR_FIRST_DAYS = 3;
+const SPONSOR_SNOOZE_DAYS = 30;
+const SPONSOR_SNOOZE_EXTRA_COUNT = 60;
+const SPONSOR_MAX_LIFETIME_PROMPTS = 2;
 const MAX_QUEUE_LENGTH = 100;
 const QUEUE_TRIM_COUNT = 33;
 const STREAM_THROTTLE_MS = 60;
 const PERSIST_DEBOUNCE_MS = 450;
+
+function getLocalDayKey(ts = Date.now()) {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function createDefaultUsageStats(now = Date.now()) {
+  return {
+    firstUseAt: 0,
+    activeDays: [],
+    translationCount: 0,
+    promptShownCount: 0,
+    snoozeUntil: 0,
+    nextPromptCount: SPONSOR_FIRST_COUNT,
+    dismissedForever: false,
+    lastUpdatedAt: now,
+  };
+}
+
+function normalizeUsageStats(raw) {
+  const base = createDefaultUsageStats(0);
+  if (!raw || typeof raw !== "object") return base;
+  const days = Array.isArray(raw.activeDays)
+    ? [...new Set(raw.activeDays.map((d) => String(d || "").trim()).filter(Boolean))].slice(-60)
+    : [];
+  return {
+    firstUseAt: Number.isFinite(Number(raw.firstUseAt)) && Number(raw.firstUseAt) > 0 ? Number(raw.firstUseAt) : 0,
+    activeDays: days,
+    translationCount: Math.max(0, Math.floor(Number(raw.translationCount) || 0)),
+    promptShownCount: Math.max(0, Math.floor(Number(raw.promptShownCount) || 0)),
+    snoozeUntil: Math.max(0, Number(raw.snoozeUntil) || 0),
+    nextPromptCount: Math.max(SPONSOR_FIRST_COUNT, Math.floor(Number(raw.nextPromptCount) || SPONSOR_FIRST_COUNT)),
+    dismissedForever: Boolean(raw.dismissedForever),
+    lastUpdatedAt: Number(raw.lastUpdatedAt) || 0,
+  };
+}
 
 function makeAbortError(msg = "Translation cancelled") {
   const err = new Error(msg);
@@ -424,6 +470,159 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     } catch {
       // 忽略损坏的历史
     }
+    try {
+      const savedUsage = await ctx.storage.get(USAGE_STATS_STORAGE_KEY);
+      if (savedUsage && typeof savedUsage === "object") {
+        usageStats = normalizeUsageStats(savedUsage);
+      }
+    } catch {
+      // 忽略损坏的统计
+    }
+    try {
+      const sup = await ctx.storage.get("supporter");
+      if (sup === true) supporterFlag = true;
+    } catch {
+      // 忽略
+    }
+    try {
+      const seen = await ctx.storage.get(ONBOARDING_STORAGE_KEY);
+      onboardingSeen = Boolean(seen);
+    } catch {
+      // 忽略
+    }
+  };
+
+  let usageStats = createDefaultUsageStats(0);
+  let supporterFlag = false;
+  let onboardingSeen = false;
+  let sponsorNudgedThisSession = false;
+  let usagePersistTimer = null;
+
+  const persistUsageNow = async () => {
+    cancelTimer(usagePersistTimer);
+    usagePersistTimer = null;
+    if (!ctx?.storage?.set) return;
+    try {
+      await ctx.storage.set(USAGE_STATS_STORAGE_KEY, usageStats);
+    } catch {
+      // 持久化失败不影响主流程
+    }
+  };
+
+  const schedulePersistUsage = () => {
+    if (disposed || !ctx?.storage?.set) return;
+    cancelTimer(usagePersistTimer);
+    usagePersistTimer = scheduleTimer(() => {
+      usagePersistTimer = null;
+      void persistUsageNow();
+    }, PERSIST_DEBOUNCE_MS);
+  };
+
+  const setSupporterFlag = async (val = true) => {
+    supporterFlag = Boolean(val);
+    if (supporterFlag) {
+      usageStats.dismissedForever = true;
+      schedulePersistUsage();
+    }
+    try {
+      await ctx?.storage?.set?.("supporter", supporterFlag);
+    } catch {
+      // 忽略
+    }
+  };
+
+  const isOnboardingSeen = () => onboardingSeen;
+
+  const markOnboardingSeen = async () => {
+    onboardingSeen = true;
+    try {
+      await ctx?.storage?.set?.(ONBOARDING_STORAGE_KEY, true);
+    } catch {
+      // 忽略
+    }
+  };
+
+  const getUsageStats = () => ({
+    ...usageStats,
+    activeDays: [...usageStats.activeDays],
+    supporter: supporterFlag,
+  });
+
+  const checkSponsorPromptEligibility = (now = Date.now()) => {
+    if (supporterFlag) return { eligible: false, reason: "supporter" };
+    if (settings.sponsorReminder === false) return { eligible: false, reason: "disabled" };
+    if (usageStats.dismissedForever) return { eligible: false, reason: "dismissed" };
+    if (usageStats.promptShownCount >= SPONSOR_MAX_LIFETIME_PROMPTS) {
+      return { eligible: false, reason: "max_shown" };
+    }
+    if (usageStats.snoozeUntil && now < usageStats.snoozeUntil) {
+      return { eligible: false, reason: "snoozed" };
+    }
+    if (usageStats.translationCount < usageStats.nextPromptCount) {
+      return { eligible: false, reason: "count_below_threshold" };
+    }
+    const elapsedDays = usageStats.firstUseAt > 0 ? (now - usageStats.firstUseAt) / 86400_000 : 0;
+    const activeDayCount = usageStats.activeDays.length;
+    if (activeDayCount < SPONSOR_FIRST_DAYS && elapsedDays < SPONSOR_FIRST_DAYS) {
+      return { eligible: false, reason: "days_below_threshold" };
+    }
+    return {
+      eligible: true,
+      translationCount: usageStats.translationCount,
+      activeDays: Math.max(activeDayCount, Math.floor(elapsedDays)),
+    };
+  };
+
+  const markSponsorPromptAction = async (action, now = Date.now()) => {
+    if (action === "shown") {
+      sponsorNudgedThisSession = true;
+      usageStats.promptShownCount = Math.min(SPONSOR_MAX_LIFETIME_PROMPTS, usageStats.promptShownCount + 1);
+      // 即使未点任何按钮（或页面关闭），也默认至少休眠 30 天，绝不连续打扰
+      usageStats.snoozeUntil = Math.max(usageStats.snoozeUntil, now + SPONSOR_SNOOZE_DAYS * 86400_000);
+      usageStats.nextPromptCount = Math.max(
+        usageStats.nextPromptCount,
+        usageStats.translationCount + SPONSOR_SNOOZE_EXTRA_COUNT
+      );
+    } else if (action === "snooze") {
+      sponsorNudgedThisSession = true;
+      usageStats.snoozeUntil = now + SPONSOR_SNOOZE_DAYS * 86400_000;
+      usageStats.nextPromptCount = usageStats.translationCount + SPONSOR_SNOOZE_EXTRA_COUNT;
+    } else if (action === "dismiss") {
+      sponsorNudgedThisSession = true;
+      usageStats.dismissedForever = true;
+    } else if (action === "support") {
+      sponsorNudgedThisSession = true;
+      usageStats.dismissedForever = true;
+    }
+    usageStats.lastUpdatedAt = now;
+    await persistUsageNow();
+  };
+
+  const recordCompletedTranslation = (now = Date.now()) => {
+    if (!usageStats.firstUseAt) {
+      usageStats.firstUseAt = now;
+    }
+    usageStats.translationCount += 1;
+    const dayKey = getLocalDayKey(now);
+    if (!usageStats.activeDays.includes(dayKey)) {
+      usageStats.activeDays.push(dayKey);
+      if (usageStats.activeDays.length > 60) {
+        usageStats.activeDays = usageStats.activeDays.slice(-60);
+      }
+    }
+    usageStats.lastUpdatedAt = now;
+    schedulePersistUsage();
+
+    if (!sponsorNudgedThisSession) {
+      const check = checkSponsorPromptEligibility(now);
+      if (check.eligible) {
+        sponsorNudgedThisSession = true;
+        emit("sponsor:nudge", {
+          translationCount: check.translationCount,
+          activeDays: check.activeDays,
+        });
+      }
+    }
   };
 
   const recordHistory = (task) => {
@@ -592,14 +791,22 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
       : settings;
 
     const isBatch = Array.isArray(opts.texts) && opts.texts.length > 0;
+    const sourceKind = String(opts.sourceKind || "markdown").toLowerCase();
     const rawNormalized = textMod.normalizeText(opts.text ?? "", { splitChar: cfg.splitChar });
     const shouldMergeBreaks =
       !isBatch &&
       (opts.mergeLineBreaks !== undefined ? Boolean(opts.mergeLineBreaks) : Boolean(cfg.mergeLineBreaks));
-    const raw =
-      shouldMergeBreaks && typeof textMod.mergePdfLineBreaks === "function"
-        ? textMod.mergePdfLineBreaks(rawNormalized)
-        : rawNormalized;
+    const usePdfAdapter = cfg.enablePdfAdapter !== false;
+    let raw = rawNormalized;
+    if (!isBatch) {
+      if (sourceKind === "pdf" && usePdfAdapter && typeof textMod.optimizePdfText === "function") {
+        raw = textMod.optimizePdfText(rawNormalized);
+      } else if (sourceKind === "txt" && usePdfAdapter && shouldMergeBreaks && typeof textMod.optimizePlainText === "function") {
+        raw = textMod.optimizePlainText(rawNormalized);
+      } else if (shouldMergeBreaks && typeof textMod.mergePdfLineBreaks === "function") {
+        raw = textMod.mergePdfLineBreaks(rawNormalized);
+      }
+    }
     const rawTexts = isBatch
       ? opts.texts.map((item) => textMod.normalizeText(item ?? "", { splitChar: cfg.splitChar }))
       : null;
@@ -715,7 +922,10 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
       }
     }
 
-    const useProtect = opts.protectMarkdown !== undefined ? Boolean(opts.protectMarkdown) : Boolean(cfg.protectMarkdown);
+    const defaultProtectForSource =
+      sourceKind === "pdf" || sourceKind === "txt" ? false : Boolean(cfg.protectMarkdown);
+    const useProtect =
+      opts.protectMarkdown !== undefined ? Boolean(opts.protectMarkdown) : defaultProtectForSource;
     const env = createServiceEnv(cfg);
     const errors = [];
     let skippedUnconfiguredCount = 0;
@@ -1221,6 +1431,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
         from: opts.from ?? task.from,
         to: opts.to ?? task.to,
         service: serviceId,
+        sourceKind: task.sourceKind,
         auto: false,
         allowDict: opts.allowDict ?? false,
         allowFallback: false,
@@ -1500,6 +1711,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           to: task.to,
           service: task.requestedService,
           dictService: task.dictService,
+          sourceKind: task.sourceKind,
           auto: task.auto,
           allowDict: task.allowDict,
           noCache,
@@ -1531,6 +1743,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
 
       if (task.status === "done" && task.result) {
         recordHistory(task);
+        recordCompletedTranslation();
         if (task.dict) {
           maybeAutoPlayDict(task);
         }
@@ -1568,7 +1781,13 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
         : optsOrText || {};
 
     const originalRaw = String(o.text ?? "");
-    const raw = textMod.normalizeText(originalRaw, { splitChar: settings.splitChar });
+    const sourceKind = String(o.sourceKind || "markdown").toLowerCase();
+    let raw = textMod.normalizeText(originalRaw, { splitChar: settings.splitChar });
+    if (sourceKind === "pdf" && settings.enablePdfAdapter !== false && typeof textMod.optimizePdfText === "function") {
+      raw = textMod.optimizePdfText(raw);
+    } else if (sourceKind === "txt" && settings.enablePdfAdapter !== false && settings.mergeLineBreaks !== false && typeof textMod.optimizePlainText === "function") {
+      raw = textMod.optimizePlainText(raw);
+    }
     if (!raw) return null;
 
     const isAutoTrigger = Boolean(o.auto);
@@ -1654,6 +1873,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
         id: genId("t"),
         raw,
         originalRaw,
+        sourceKind,
         result: "",
         dict: null,
         pairs: null,
@@ -1950,6 +2170,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     activeTimers.clear();
     cachePersistTimer = null;
     historyPersistTimer = null;
+    usagePersistTimer = null;
     listeners.clear();
     serviceCacheMap.clear();
     cache.clear();
@@ -2007,6 +2228,13 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     playAudio,
     speakText,
     stopAudio,
+    getUsageStats,
+    recordCompletedTranslation,
+    checkSponsorPromptEligibility,
+    markSponsorPromptAction,
+    setSupporterFlag,
+    isOnboardingSeen,
+    markOnboardingSeen,
     dispose,
   };
 }

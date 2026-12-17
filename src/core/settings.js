@@ -5,6 +5,8 @@ import {
   DICT_SERVICES,
   getServiceDisplayName,
 } from "../services/index.js";
+import { getServiceConsoleInfo, openExternalUrl } from "./service-links.js";
+import { notifyPlugin } from "../ui/overlay.js";
 
 export const SECRET_KEY_PREFIX = "secret_";
 
@@ -52,6 +54,10 @@ export const SECRET_SERVICE_IDS = [
 export const SECRET_KEYS = SECRET_SERVICE_IDS.map((id) => `${SECRET_KEY_PREFIX}${id}`);
 
 export const NOTE_INSERT_MODES = ["append", "blockquote", "callout", "replace", "custom"];
+
+export const SELECTION_TRIGGER_MODES = ["auto", "icon", "modifier", "manual"];
+export const TRIGGER_ICON_BEHAVIORS = ["hover", "click"];
+export const TRIGGER_MODIFIERS = ["alt", "ctrl", "shift"];
 
 export const LINE_HEIGHT_OPTIONS = ["1.2", "1.35", "1.5", "1.65", "1.8", "2.0"];
 
@@ -181,8 +187,12 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // ── 通用 ──
   autoTranslate: true,
   enablePopup: true,
+  selectionTriggerMode: "auto",
+  triggerIconBehavior: "hover",
+  triggerModifier: "alt",
   hidePopupTextarea: false,
   enableDict: true,
+  dictProgressiveDisclosure: true,
   showPlayBtn: true,
   autoPlay: false,
   enableNote: true,
@@ -190,9 +200,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   noteTemplate: "\n> {{result}}\n",
   protectMarkdown: true,
   mergeLineBreaks: true,
+  enablePdfAdapter: true,
   concatKey: true,
   attachDocContext: false,
   llmStream: true,
+  sponsorReminder: true,
 
   // ── 服务 ──
   translateService: "bing",
@@ -545,14 +557,17 @@ export function normalizeSettings(raw, ctx) {
     "enablePopup",
     "hidePopupTextarea",
     "enableDict",
+    "dictProgressiveDisclosure",
     "showPlayBtn",
     "autoPlay",
     "enableNote",
     "protectMarkdown",
     "mergeLineBreaks",
+    "enablePdfAdapter",
     "concatKey",
     "attachDocContext",
     "llmStream",
+    "sponsorReminder",
     "hideUnconfiguredServices",
     "cnkiUseSplit",
     "mtranserverV3",
@@ -580,6 +595,15 @@ export function normalizeSettings(raw, ctx) {
 
   if (!NOTE_INSERT_MODES.includes(out.noteInsertMode)) {
     out.noteInsertMode = DEFAULT_SETTINGS.noteInsertMode;
+  }
+  if (!SELECTION_TRIGGER_MODES.includes(out.selectionTriggerMode)) {
+    out.selectionTriggerMode = DEFAULT_SETTINGS.selectionTriggerMode;
+  }
+  if (!TRIGGER_ICON_BEHAVIORS.includes(out.triggerIconBehavior)) {
+    out.triggerIconBehavior = DEFAULT_SETTINGS.triggerIconBehavior;
+  }
+  if (!TRIGGER_MODIFIERS.includes(out.triggerModifier)) {
+    out.triggerModifier = DEFAULT_SETTINGS.triggerModifier;
   }
 
   out.sourceLanguage = safeNormalizeLang(out.sourceLanguage, "auto");
@@ -898,7 +922,7 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
         {
           key: `${prefix}ApiFormat`,
           label: L(`set.${prefix}ApiFormat`, "API 协议格式", "API format"),
-          type: "radio",
+          type: "select",
           options: [
             ["openai", "OpenAI / Ollama"],
             ["anthropic", "Anthropic Messages"],
@@ -1004,11 +1028,7 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
   };
 
   const notify = (msg, kind = "info") => {
-    try {
-      ctx?.ui?.notice?.(msg, { kind, timeout: kind === "error" ? 6000 : 3500 });
-    } catch {
-      // 忽略通知异常
-    }
+    notifyPlugin(ctx, msg, { kind, timeout: kind === "error" ? 6000 : 3500 });
   };
 
   const generalFields = [
@@ -1025,6 +1045,54 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
       type: "boolean",
     },
     {
+      key: "selectionTriggerMode",
+      label: L("set.selectionTriggerMode", "划词触发方式", "Selection trigger mode"),
+      type: "select",
+      options: [
+        ["auto", L("set.triggerAuto", "划词立即弹出（默认）", "Auto pop-up immediately")],
+        ["icon", L("set.triggerIcon", "选区旁显示悬浮图标（悬停/点击触发）", "Floating icon beside selection (hover/click)")],
+        ["modifier", L("set.triggerModifier", "按住/轻按修饰键才触发（防打扰）", "Modifier key trigger (non-intrusive)")],
+        ["manual", L("set.triggerManual", "仅手动触发（快捷键 / 右键 / 命令）", "Manual only (hotkey / menu / command)")],
+      ],
+      help: L(
+        "set.selectionTriggerModeHelp",
+        "不希望每次划词都被弹窗打扰时，推荐使用「悬浮图标」或「修饰键触发」。",
+        "Use Floating Icon or Modifier Key mode to avoid pop-ups interrupting normal editing."
+      ),
+      showIf: { key: "enablePopup", equals: "true" },
+    },
+    {
+      key: "triggerIconBehavior",
+      label: L("set.triggerIconBehavior", "悬浮图标激活方式", "Floating icon activation"),
+      type: "select",
+      options: [
+        ["hover", L("set.triggerIconHover", "光标悬停即展开（也支持点击）", "Hover to open (click also works)")],
+        ["click", L("set.triggerIconClick", "仅点击图标展开", "Click only")],
+      ],
+      help: L(
+        "set.triggerIconBehaviorHelp",
+        "选区右侧出现轻巧墨点图标，光标轻停 160ms 自动打开翻译小窗，避免误触。",
+        "A compact badge appears beside your selection; brief hover (160ms) or click opens translation."
+      ),
+      showIf: { key: "selectionTriggerMode", equals: "icon" },
+    },
+    {
+      key: "triggerModifier",
+      label: L("set.triggerModifier", "划词触发修饰键", "Trigger modifier key"),
+      type: "select",
+      options: [
+        ["alt", L("set.modAlt", "Alt / Option（推荐，不与多光标/复制冲突）", "Alt / Option (recommended, conflict-free)")],
+        ["ctrl", L("set.modCtrl", "Ctrl / ⌘（划词松手按住或选后单敲，不干扰 Ctrl+C）", "Ctrl / Cmd (hold at release or tap alone)")],
+        ["shift", L("set.modShift", "Shift（划词松手按住或选后单敲）", "Shift (hold at release or tap alone)")],
+      ],
+      help: L(
+        "set.triggerModifierHelp",
+        "支持两种零冲突用法：① 划选结束松手时按住该键；② 正常划选后单独轻按一下该键（组合键如 Ctrl+C 绝不误触）。",
+        "Hold the modifier as you finish selecting, or select normally then tap the modifier key alone (combos like Ctrl+C are ignored)."
+      ),
+      showIf: { key: "selectionTriggerMode", equals: "modifier" },
+    },
+    {
       key: "hidePopupTextarea",
       label: L("set.hidePopupTextarea", "精简弹窗（隐藏译文区，仅留操作按钮）", "Compact pop-up (hide translation text area)"),
       type: "boolean",
@@ -1036,6 +1104,17 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
       label: L("set.enableDict", "单词自动使用词典服务", "Use dictionary for single words"),
       type: "boolean",
       help: L("set.enableDictHelp", "选中单个单词时优先查词典（含音标/词性/例句），无结果时自动回退句子翻译。", "Routes single words to the dictionary service with automatic sentence fallback."),
+    },
+    {
+      key: "dictProgressiveDisclosure",
+      label: L("set.dictProgressiveDisclosure", "词典弹窗层层递进展示（先看核心释义）", "Progressive dictionary cards (summary first)"),
+      type: "boolean",
+      help: L(
+        "set.dictProgressiveDisclosureHelp",
+        "开启后查词默认仅展示音标与核心释义，保持小巧不遮挡正文；点击底部胶囊按需逐层展开词形、同义词、短语与例句。",
+        "Shows phonetics and core meanings first to keep pop-ups compact; expand forms, synonyms, phrases, and examples on demand."
+      ),
+      showIf: { key: "enableDict", equals: "true" },
     },
     {
       key: "showPlayBtn",
@@ -1056,7 +1135,7 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "noteInsertMode",
       label: L("set.noteInsertMode", "加入笔记插入模式", "Note insertion mode"),
-      type: "radio",
+      type: "select",
       options: [
         ["append", L("note.append", "追加译文", "Append")],
         ["blockquote", L("note.blockquote", "引用块 (> )", "Blockquote")],
@@ -1064,7 +1143,7 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
         ["replace", L("note.replace", "替换原文", "Replace")],
         ["custom", L("note.custom", "自定义模板", "Custom")],
       ],
-      help: L("set.noteInsertModeHelp", "所有写入前都会校验当前文档与选区，避免跨文档误写；阅读模式下自动禁用写入。", "Validates active document and selection before writing."),
+      help: L("set.noteInsertModeHelp", "所有写入前都会校验当前文档与选区，避免跨文档误写；阅读模式与 PDF/附件下自动禁用写入。", "Validates active document and selection before writing."),
       showIf: { key: "enableNote", equals: "true" },
     },
     {
@@ -1086,7 +1165,17 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
       key: "mergeLineBreaks",
       label: L("set.mergeLineBreaks", "自动合并 PDF 句中硬换行", "Auto-join soft line breaks from PDFs"),
       type: "boolean",
-      help: L("set.mergeLineBreaksHelp", "自动合并从 PDF 复制英文时残留在句中的单个换行并修复断词连字符（保留段落空行、列表、标题与代码块）。", "Joins stray single line breaks and fixes hyphenation from copied PDF text while preserving paragraphs, lists, headings, and code blocks."),
+      help: L("set.mergeLineBreaksHelp", "自动合并从 PDF/TXT 选中文本中残留的句中换行并修复断词连字符（保留段落空行、列表、标题与代码块）。", "Joins stray single line breaks and fixes hyphenation while preserving paragraphs, lists, headings, and code blocks."),
+    },
+    {
+      key: "enablePdfAdapter",
+      label: L("set.enablePdfAdapter", "PDF / TXT / 表格专项划词与智能清洗", "PDF / TXT / Table selection & PDF text optimizer"),
+      type: "boolean",
+      help: L(
+        "set.enablePdfAdapterHelp",
+        "启用后在 PDF、TXT、DOCX、HTML 附件与 Markdown 表格中均可划词翻译，并自动修复 PDF 双栏错行、连字拆分（ﬁ/ﬂ）、孤立页码与中英文断词。",
+        "Enables selection translation inside PDF, TXT, DOCX, HTML, and Markdown tables with automatic PDF layout & ligature cleanup."
+      ),
     },
     {
       key: "concatKey",
@@ -1211,7 +1300,7 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "nllbMode",
       label: L("set.nllbMode", "NLLB 后端模式", "NLLB backend mode"),
-      type: "radio",
+      type: "select",
       options: [
         ["nllb-api", "nllb-api (GET)"],
         ["nllb-serve", "nllb-serve (POST)"],
@@ -1257,7 +1346,7 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "youdaozhiyunllmModel",
       label: L("set.youdaozhiyunllmModel", "子曰模型版本", "Youdao LLM model"),
-      type: "radio",
+      type: "select",
       options: [
         ["0", isZh ? "子曰 Pro-14B (0)" : "Pro-14B (0)"],
         ["3", isZh ? "子曰 Lite-1.5B (3)" : "Lite-1.5B (3)"],
@@ -1400,7 +1489,7 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "xftransEngine",
       label: L("set.xftransEngine", "讯飞翻译引擎", "iFlytek engine"),
-      type: "radio",
+      type: "select",
       options: [
         ["xftrans", isZh ? "讯飞自研 (itrans)" : "iFlytek Native (itrans)"],
         ["niutrans", isZh ? "讯飞小牛 (ntrans)" : "iFlytek NiuTrans (ntrans)"],
@@ -1488,6 +1577,42 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
       modelPlaceholder: "qwen2.5:7b",
       isCustom: true,
     }),
+
+    // ── 一键直达当前服务 API 申请 / 官网控制台 ──
+    {
+      key: "openServiceConsole",
+      label: L("set.openServiceConsole", "API 申请与控制台", "API console & key portal"),
+      type: "button",
+      value: L("btn.openServiceConsole", "打开当前服务申请页 / 控制台 ↗", "Open API Console ↗"),
+      help: L(
+        "set.openServiceConsoleHelp",
+        "直接跳转上方所选翻译服务的官方密钥申请页或控制台；若所选为免密钥服务，无需申请即可直接使用。",
+        "Opens the official API key portal or console for the selected translation service."
+      ),
+      action: async (values) => {
+        const targetId = values?.translateService || liveSettings.translateService;
+        const merged = { ...liveSettings, ...(values || {}) };
+        const info = getServiceConsoleInfo(targetId, merged);
+        if (!info?.url) {
+          notify(
+            L(
+              "msg.serviceNoKeyNeeded",
+              "当前所选服务为免密钥内置引擎，无需申请 API Key 即可直接使用。",
+              "The selected service requires no API key and works out of the box."
+            ),
+            "info"
+          );
+          return;
+        }
+        openExternalUrl(info.url, { ctx, notify });
+        notify(
+          isZh
+            ? `已打开：${info.labelZh}（${info.url}）`
+            : `Opened: ${info.labelEn} (${info.url})`,
+          "success"
+        );
+      },
+    },
 
     // ── 立即测试当前所选默认翻译服务 ──
     {
@@ -1769,6 +1894,42 @@ export function buildSettingsSchema(ctx, i18n, actions = {}) {
         try {
           await actions.clearCacheAndHistory?.();
           notify(L("msg.cleared", "已清空翻译缓存与历史记录", "Translation cache and history cleared"), "success");
+        } catch (err) {
+          notify(String(err?.message || err), "error");
+        }
+      },
+    },
+    {
+      key: "openHelp",
+      label: L("set.openHelp", "新手指南与帮助", "Help & Quick Start"),
+      type: "button",
+      value: L("btn.openHelp", "打开使用帮助与新手指南", "Open User Guide & Help"),
+      help: L(
+        "set.openHelpHelp",
+        "查看免密钥开箱用法、PDF/表格/TXT 划词技巧、悬浮图标与修饰键防打扰模式及常见问题。",
+        "View free-engine quick start, PDF/table/TXT tips, lightweight trigger modes, and FAQ."
+      ),
+      action: async () => {
+        try {
+          await actions.openHelp?.();
+        } catch (err) {
+          notify(String(err?.message || err), "error");
+        }
+      },
+    },
+    {
+      key: "openSettingsCenter",
+      label: L("set.openSettingsCenter", "墨译独立设置窗口", "InkTrans Settings Center"),
+      type: "button",
+      value: L("btn.openSettingsCenter", "打开分标签设置窗口（支持应用 / 关窗提醒）", "Open Tabbed Settings (Apply & Unsaved Guard)"),
+      help: L(
+        "set.openSettingsCenterHelp",
+        "提供分标签视图、各引擎一键跳转控制台、点击「应用」不关窗与未保存改动关窗确认。",
+        "Opens InkTrans's tabbed settings window with Apply-without-closing, unsaved-changes guard, and inline API console links."
+      ),
+      action: async () => {
+        try {
+          await actions.openSettingsCenter?.();
         } catch (err) {
           notify(String(err?.message || err), "error");
         }

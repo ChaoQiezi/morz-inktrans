@@ -18,6 +18,7 @@ import {
   renderTaskResultContent,
   copyText,
 } from "./dom.js";
+import { notifyPlugin } from "./overlay.js";
 
 const VIEW_ID = "standalone";
 
@@ -58,14 +59,10 @@ function makeI18nHelper(i18n, ctx) {
 }
 
 function notify(ctx, msg, kind = "info", timeout) {
-  try {
-    ctx?.ui?.notice?.(String(msg || ""), {
-      kind,
-      timeout: timeout ?? (kind === "error" ? 5000 : 3000),
-    });
-  } catch {
-    // 忽略宿主通知异常
-  }
+  notifyPlugin(ctx, String(msg || ""), {
+    kind,
+    timeout: timeout ?? (kind === "error" ? 5000 : 3000),
+  });
 }
 
 function getServiceLabel(services, serviceId, settings, i18n) {
@@ -296,6 +293,18 @@ export function createStandaloneController({ ctx, rt, services, i18n, actions = 
       { action: "clear" }
     );
     addSep();
+    addBtn(
+      "help",
+      L("btn.openHelp", "使用帮助", "Help"),
+      L("btn.openHelpTip", "使用帮助与新手指南", "User Guide & Help"),
+      () => {
+        const fn = actions.onOpenHelp || actions.openHelp;
+        if (typeof fn === "function") {
+          void Promise.resolve(fn()).catch((err) => notify(ctx, err?.message || String(err), "error"));
+        }
+      },
+      { requireInst: false, action: "help" }
+    );
     addBtn(
       "settings",
       L("btn.openSettings", "插件设置", "Settings"),
@@ -586,6 +595,8 @@ export function createStandaloneController({ ctx, rt, services, i18n, actions = 
           lineHeight: cfg.lineHeight,
           tableLayout: false,
           showPlayBtn: cfg.showPlayBtn !== false,
+          progressiveDict: cfg.dictProgressiveDisclosure !== false,
+          settings: cfg,
           onPlayAudio: (url) => {
             void rt?.playAudio?.(url).catch((e) =>
               notify(ctx, e?.message || String(e), "error")

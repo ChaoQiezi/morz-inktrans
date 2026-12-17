@@ -8,6 +8,8 @@ import {
   normalizeLangCode,
   getLangName,
 } from "../core/languages.js";
+import { getServiceConsoleInfo, openExternalUrl } from "../core/service-links.js";
+import { notifyPlugin } from "./overlay.js";
 import { renderRichTextFragment } from "./rich.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -355,15 +357,32 @@ const ICON_DEFS = {
     ["path", { d: "M10 14 21 3" }],
     ["path", { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }],
   ],
+  help: [
+    ["circle", { cx: "12", cy: "12", r: "10" }],
+    ["path", { d: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" }],
+    ["line", { x1: "12", x2: "12.01", y1: "17", y2: "17" }],
+  ],
+  eyeOff: [
+    ["path", { d: "M9.88 9.88a3 3 0 1 0 4.24 4.24" }],
+    ["path", { d: "M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" }],
+    ["path", { d: "M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" }],
+    ["line", { x1: "2", x2: "22", y1: "2", y2: "22" }],
+  ],
+  chevronUp: [
+    ["path", { d: "m18 15-6-6-6 6" }],
+  ],
 };
 
 const ICON_ALIASES = {
   "chevron-down": "chevronDown",
   "chevron-right": "chevronRight",
+  "chevron-up": "chevronUp",
   "file-text": "fileText",
   "more-horizontal": "more",
   ellipsis: "more",
   "external-link": "external",
+  "help-circle": "help",
+  "eye-off": "eyeOff",
   x: "close",
 };
 
@@ -639,6 +658,7 @@ export function populateLangSelect(
 
 /**
  * 渲染完整词典卡片：单词、英/美音标 + 🔊 按钮、词性 + 释义、词形变化、同义词、常见短语、双语例句。
+ * 支持 `progressive: true` 层层递进模式（默认仅展示音标与核心释义，保持小巧；点击底部胶囊按需逐层展开词形/同义词/短语/例句）。
  * 根节点始终带有 data-native-context-menu="true" 以支持 Morz 原生右键复制。
  */
 export function renderDictCard(
@@ -649,8 +669,10 @@ export function renderDictCard(
     lineHeight,
     rtl = false,
     showPlayBtn = true,
+    progressive = false,
     onPlayAudio,
     onLookupWord,
+    onAsyncLayout,
   } = {}
 ) {
   const d = dict && typeof dict === "object" ? dict : {};
@@ -660,13 +682,13 @@ export function renderDictCard(
   if (lineHeight) rootStyle.lineHeight = String(lineHeight);
 
   const root = el("div", {
-    class: ["mzt-dict", rtl && "mzt-rtl"],
+    class: ["mzt-dict", rtl && "mzt-rtl", progressive && "is-progressive"],
     dir: rtl ? "rtl" : undefined,
     style: rootStyle,
     attrs: { "data-native-context-menu": "true" },
   });
 
-  // 1) 词头与音标 + 发音按钮
+  // 1) 词头与音标 + 发音按钮（第一层：始终展示）
   const wordStr = String(d.word || "").trim();
   const phonetics = Array.isArray(d.phonetics) ? d.phonetics.filter((p) => p && (p.text || p.audio)) : [];
 
@@ -738,12 +760,13 @@ export function renderDictCard(
     root.appendChild(head);
   }
 
-  // 2) 词性 + 释义列表
-  const meanings = Array.isArray(d.meanings) ? d.meanings : [];
+  // 2) 词性 + 释义列表（第一层：精简显示前 3 条核心词性；超出部分可一键展开）
+  const rawMeanings = Array.isArray(d.meanings) ? d.meanings : [];
   const meaningsWrap = el("div", { class: "mzt-dict-meanings" });
   const defJoiner = isZh ? "；" : "; ";
+  const parsedMeanings = [];
 
-  for (const m of meanings) {
+  for (const m of rawMeanings) {
     if (!m) continue;
     const rawDefs = Array.isArray(m.defs)
       ? m.defs
@@ -754,14 +777,55 @@ export function renderDictCard(
           : [];
     const defs = rawDefs.map((s) => String(s || "").trim()).filter(Boolean);
     if (defs.length === 0) continue;
+    parsedMeanings.push({
+      pos: String(m.pos || m.partOfSpeech || "").trim(),
+      defs,
+    });
+  }
 
-    const posStr = String(m.pos || m.partOfSpeech || "").trim();
+  const CORE_MEANING_LIMIT = 3;
+  const extraMeaningRows = [];
+  parsedMeanings.forEach((item, idx) => {
     const row = el("div", { class: "mzt-dict-meaning" });
-    if (posStr) {
-      row.appendChild(el("span", { class: "mzt-pos", text: posStr }));
+    if (item.pos) {
+      row.appendChild(el("span", { class: "mzt-pos", text: item.pos }));
     }
-    row.appendChild(el("span", { class: "mzt-dict-defs", text: defs.join(defJoiner) }));
+    row.appendChild(el("span", { class: "mzt-dict-defs", text: item.defs.join(defJoiner) }));
+    if (progressive && idx >= CORE_MEANING_LIMIT) {
+      row.hidden = true;
+      row.classList.add("is-extra-meaning");
+      extraMeaningRows.push(row);
+    }
     meaningsWrap.appendChild(row);
+  });
+
+  if (extraMeaningRows.length > 0) {
+    let meaningsExpanded = false;
+    const moreMeaningsBtn = el("button", {
+      type: "button",
+      class: "mzt-dict-inline-more",
+      text: isZh
+        ? `+${extraMeaningRows.length} 条更多释义 ▾`
+        : `+${extraMeaningRows.length} more meanings ▾`,
+      on: {
+        click: (e) => {
+          e.stopPropagation();
+          meaningsExpanded = !meaningsExpanded;
+          for (const r of extraMeaningRows) r.hidden = !meaningsExpanded;
+          moreMeaningsBtn.textContent = meaningsExpanded
+            ? isZh
+              ? "收起更多释义 ▴"
+              : "Show fewer meanings ▴"
+            : isZh
+              ? `+${extraMeaningRows.length} 条更多释义 ▾`
+              : `+${extraMeaningRows.length} more meanings ▾`;
+          root.classList.toggle("is-expanded", meaningsExpanded || hasAnyOpenDetail());
+          onAsyncLayout?.();
+        },
+        dblclick: (e) => e.stopPropagation(),
+      },
+    });
+    meaningsWrap.appendChild(moreMeaningsBtn);
   }
 
   // 若无结构化 meanings 但存在 summaryText，兜底展示以免空白
@@ -779,9 +843,53 @@ export function renderDictCard(
     root.appendChild(meaningsWrap);
   }
 
+  // ── 构建第二/三层按需详情区：词形变化、同义词、常见短语、双语例句 ──
+  const detailPanels = [];
+  const hasAnyOpenDetail = () => detailPanels.some((p) => !p.panel.hidden);
+
+  // 辅助：在 progressive 模式下，为较长的短语/例句列表增加第三层分段展开（首展 3 条 + 展开其余）
+  const appendListWithLayer3 = (container, items, renderItem) => {
+    const LIMIT = 3;
+    const hiddenNodes = [];
+    items.forEach((item, idx) => {
+      const node = renderItem(item, idx);
+      if (progressive && idx >= LIMIT) {
+        node.hidden = true;
+        hiddenNodes.push(node);
+      }
+      container.appendChild(node);
+    });
+    if (hiddenNodes.length > 0) {
+      let allShown = false;
+      const moreBtn = el("button", {
+        type: "button",
+        class: "mzt-dict-inline-more",
+        text: isZh ? `展开其余 ${hiddenNodes.length} 条 ▾` : `Show ${hiddenNodes.length} more ▾`,
+        on: {
+          click: (e) => {
+            e.stopPropagation();
+            allShown = !allShown;
+            for (const n of hiddenNodes) n.hidden = !allShown;
+            moreBtn.textContent = allShown
+              ? isZh
+                ? "收起部分 ▴"
+                : "Show fewer ▴"
+              : isZh
+                ? `展开其余 ${hiddenNodes.length} 条 ▾`
+                : `Show ${hiddenNodes.length} more ▾`;
+            onAsyncLayout?.();
+          },
+          dblclick: (e) => e.stopPropagation(),
+        },
+      });
+      container.appendChild(moreBtn);
+    }
+  };
+
   // 3) 词形变化
   const forms = Array.isArray(d.forms) ? d.forms.filter((f) => f && String(f.value || "").trim()) : [];
   if (forms.length > 0) {
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "forms" } });
     const formsWrap = el("div", { class: "mzt-dict-forms" });
     for (const f of forms) {
       const fEl = el("span", { class: "mzt-dict-form" });
@@ -790,7 +898,13 @@ export function renderDictCard(
       fEl.appendChild(el("strong", { text: String(f.value).trim() }));
       formsWrap.appendChild(fEl);
     }
-    root.appendChild(formsWrap);
+    panel.appendChild(formsWrap);
+    detailPanels.push({
+      key: "forms",
+      label: isZh ? "词形" : "Forms",
+      count: forms.length,
+      panel,
+    });
   }
 
   // 4) 同义词
@@ -798,7 +912,8 @@ export function renderDictCard(
     ? d.synonyms.map((s) => String(s || "").trim()).filter(Boolean)
     : [];
   if (synonyms.length > 0) {
-    root.appendChild(
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "synonyms" } });
+    panel.appendChild(
       el("div", {
         class: "mzt-dict-section-title",
         text: L(i18n, "dict.synonyms", "同义词", "Synonyms"),
@@ -826,7 +941,13 @@ export function renderDictCard(
         synWrap.appendChild(el("span", { class: "mzt-synonym-tag", text: syn }));
       }
     }
-    root.appendChild(synWrap);
+    panel.appendChild(synWrap);
+    detailPanels.push({
+      key: "synonyms",
+      label: L(i18n, "dict.synonyms", "同义词", "Synonyms"),
+      count: synonyms.length,
+      panel,
+    });
   }
 
   // 5) 常见短语
@@ -834,23 +955,30 @@ export function renderDictCard(
     ? d.phrases.filter((ph) => ph && String(ph.phrase || "").trim())
     : [];
   if (phrases.length > 0) {
-    root.appendChild(
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "phrases" } });
+    panel.appendChild(
       el("div", {
         class: "mzt-dict-section-title",
         text: L(i18n, "dict.phrases", "常见短语", "Common Phrases"),
       })
     );
     const phraseWrap = el("div", { class: "mzt-dict-phrases" });
-    for (const ph of phrases) {
+    appendListWithLayer3(phraseWrap, phrases, (ph) => {
       const row = el("div", { class: "mzt-phrase" });
       row.appendChild(el("span", { class: "mzt-phrase-key", text: String(ph.phrase).trim() }));
       const mean = String(ph.meaning || "").trim();
       if (mean) {
         row.appendChild(el("span", { class: "mzt-phrase-val", text: mean }));
       }
-      phraseWrap.appendChild(row);
-    }
-    root.appendChild(phraseWrap);
+      return row;
+    });
+    panel.appendChild(phraseWrap);
+    detailPanels.push({
+      key: "phrases",
+      label: isZh ? "短语" : "Phrases",
+      count: phrases.length,
+      panel,
+    });
   }
 
   // 6) 双语例句
@@ -858,23 +986,113 @@ export function renderDictCard(
     ? d.examples.filter((ex) => ex && String(ex.src || "").trim())
     : [];
   if (examples.length > 0) {
-    root.appendChild(
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "examples" } });
+    panel.appendChild(
       el("div", {
         class: "mzt-dict-section-title",
         text: L(i18n, "dict.examples", "双语例句", "Examples"),
       })
     );
     const exWrap = el("div", { class: "mzt-dict-examples" });
-    for (const ex of examples) {
+    appendListWithLayer3(exWrap, examples, (ex) => {
       const item = el("div", { class: "mzt-example" });
       item.appendChild(el("div", { class: "mzt-example-src", text: String(ex.src).trim() }));
       const dst = String(ex.dst || "").trim();
       if (dst) {
         item.appendChild(el("div", { class: "mzt-example-dst", text: dst }));
       }
-      exWrap.appendChild(item);
+      return item;
+    });
+    panel.appendChild(exWrap);
+    detailPanels.push({
+      key: "examples",
+      label: isZh ? "例句" : "Examples",
+      count: examples.length,
+      panel,
+    });
+  }
+
+  if (detailPanels.length > 0) {
+    if (progressive) {
+      root.classList.add("is-compact");
+      const bar = el("div", { class: "mzt-dict-disclosure-bar" });
+      const pillButtons = [];
+      let expandAllBtn = null;
+
+      const syncDisclosureState = () => {
+        const openCount = detailPanels.filter((p) => !p.panel.hidden).length;
+        const allOpen = openCount === detailPanels.length;
+        root.classList.toggle("is-expanded", openCount > 0);
+        root.classList.toggle("is-compact", openCount === 0);
+        if (expandAllBtn) {
+          expandAllBtn.textContent = allOpen
+            ? isZh
+              ? "收起 ▴"
+              : "Collapse ▴"
+            : isZh
+              ? "全部展开 ▾"
+              : "Expand all ▾";
+          expandAllBtn.classList.toggle("is-active", allOpen);
+        }
+      };
+
+      for (const item of detailPanels) {
+        item.panel.hidden = true;
+        const pill = el("button", {
+          type: "button",
+          class: "mzt-dict-pill",
+          dataset: { section: item.key },
+          aria: { expanded: "false" },
+          text: `${item.label} ${item.count}`,
+          on: {
+            click: (e) => {
+              e.stopPropagation();
+              const nextOpen = item.panel.hidden;
+              item.panel.hidden = !nextOpen;
+              pill.classList.toggle("is-active", nextOpen);
+              pill.setAttribute("aria-expanded", String(nextOpen));
+              syncDisclosureState();
+              onAsyncLayout?.();
+            },
+            dblclick: (e) => e.stopPropagation(),
+          },
+        });
+        pillButtons.push({ item, pill });
+        bar.appendChild(pill);
+      }
+
+      if (detailPanels.length >= 2) {
+        expandAllBtn = el("button", {
+          type: "button",
+          class: "mzt-dict-pill mzt-dict-pill-all",
+          text: isZh ? "全部展开 ▾" : "Expand all ▾",
+          on: {
+            click: (e) => {
+              e.stopPropagation();
+              const shouldExpandAll = detailPanels.some((p) => p.panel.hidden);
+              for (const { item, pill } of pillButtons) {
+                item.panel.hidden = !shouldExpandAll;
+                pill.classList.toggle("is-active", shouldExpandAll);
+                pill.setAttribute("aria-expanded", String(shouldExpandAll));
+              }
+              syncDisclosureState();
+              onAsyncLayout?.();
+            },
+            dblclick: (e) => e.stopPropagation(),
+          },
+        });
+        bar.appendChild(expandAllBtn);
+      }
+
+      root.appendChild(bar);
+      for (const item of detailPanels) {
+        root.appendChild(item.panel);
+      }
+    } else {
+      for (const item of detailPanels) {
+        root.appendChild(item.panel);
+      }
     }
-    root.appendChild(exWrap);
   }
 
   return root;
@@ -1047,15 +1265,27 @@ export function renderLoadingState(
 // ───────────────────────────── 7. 错误态渲染器 ─────────────────────────────
 
 /**
- * 渲染高对比错误卡片，附带可选「重试 / 切换服务 / 打开设置」快捷动作。
+ * 渲染高对比错误卡片，附带可选「重试 / 切换免密引擎 / 申请 API 密钥 / 切换服务 / 打开设置」快捷动作。
  */
 export function renderErrorState(
   errorMsg,
-  { i18n = null, onRetry, onOpenSettings, onSwitchService } = {}
+  {
+    i18n = null,
+    serviceId = "",
+    settings = null,
+    onRetry,
+    onOpenSettings,
+    onSwitchService,
+    onSwitchFree,
+  } = {}
 ) {
+  const isZh = detectIsZh(i18n);
   const msg = String(
     errorMsg || L(i18n, "err.unknown", "翻译失败，请稍后重试", "Translation failed")
   );
+  const isAuthOrKeyIssue =
+    /密钥|api\s*key|token|unconfigured|401|403|unauthorized|forbidden|secret|尚未配置/i.test(msg);
+  const consoleInfo = serviceId ? getServiceConsoleInfo(serviceId, settings) : null;
 
   const box = el("div", {
     class: "mzt-error mzt-error-box",
@@ -1071,8 +1301,60 @@ export function renderErrorState(
   );
   box.appendChild(msgRow);
 
-  if (onRetry || onSwitchService || onOpenSettings) {
+  if (isAuthOrKeyIssue) {
+    box.appendChild(
+      el("div", {
+        class: "mzt-error-hint",
+        text: isZh
+          ? "提示：无需配置密钥也能使用内置免密引擎（如必应、火山网页、有道）；如需继续使用当前服务，请前往控制台申请并填写密钥。"
+          : "Tip: Built-in free engines (Bing, Volcengine Web, Youdao) work with zero API key. Or open the provider console to configure a key.",
+      })
+    );
+  }
+
+  if (onRetry || onSwitchService || onOpenSettings || onSwitchFree || (isAuthOrKeyIssue && consoleInfo?.url)) {
     const actionsRow = el("div", { class: "mzt-error-actions" });
+    if (isAuthOrKeyIssue && typeof onSwitchFree === "function") {
+      actionsRow.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-primary",
+            on: {
+              click: (e) => {
+                e.stopPropagation();
+                onSwitchFree();
+              },
+              dblclick: (e) => e.stopPropagation(),
+            },
+          },
+          svgIcon("sparkle", 12),
+          el("span", { text: isZh ? "切回免密必应立即翻译" : "Use Free Bing Now" })
+        )
+      );
+    }
+    if (isAuthOrKeyIssue && consoleInfo?.url) {
+      actionsRow.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-ghost",
+            title: consoleInfo.url,
+            on: {
+              click: (e) => {
+                e.stopPropagation();
+                openExternalUrl(consoleInfo.url);
+              },
+              dblclick: (e) => e.stopPropagation(),
+            },
+          },
+          svgIcon("external", 12),
+          el("span", { text: isZh ? "申请 / 控制台" : "API Console" })
+        )
+      );
+    }
     if (typeof onRetry === "function") {
       actionsRow.appendChild(
         el(
@@ -1166,6 +1448,8 @@ export function renderTaskResultContent(task, opts = {}) {
     lineHeight,
     tableLayout = false,
     showPlayBtn = true,
+    progressiveDict = false,
+    settings = null,
     onPlayAudio,
     onLookupWord,
     onCopyPair,
@@ -1173,6 +1457,7 @@ export function renderTaskResultContent(task, opts = {}) {
     onCancel,
     onOpenSettings,
     onSwitchService,
+    onSwitchFree,
     onTranslateNow,
     onAsyncLayout,
   } = opts;
@@ -1346,9 +1631,12 @@ export function renderTaskResultContent(task, opts = {}) {
   if (task.status === "error") {
     const errEl = renderErrorState(task.error, {
       i18n,
+      serviceId: task.requestedService || task.service || "",
+      settings,
       onRetry,
       onOpenSettings,
       onSwitchService,
+      onSwitchFree,
     });
     if (isSentencePairsTask(task)) {
       const wrap = el("div", {
@@ -1379,8 +1667,10 @@ export function renderTaskResultContent(task, opts = {}) {
       lineHeight,
       rtl,
       showPlayBtn,
+      progressive: Boolean(progressiveDict),
       onPlayAudio,
       onLookupWord,
+      onAsyncLayout,
     });
   }
 
@@ -1494,12 +1784,14 @@ export async function copyText(ctx, text, i18n = null) {
     if (copied) {
       const compact = str.replace(/\s+/g, " ").trim();
       const preview = compact.length > 50 ? `${compact.slice(0, 50)}…` : compact;
-      ctx?.ui?.notice?.(
+      notifyPlugin(
+        ctx,
         L(i18n, "msg.copiedPreview", "已复制：{preview}", "Copied: {preview}", { preview }),
         { kind: "success", timeout: 2200 }
       );
     } else {
-      ctx?.ui?.notice?.(
+      notifyPlugin(
+        ctx,
         L(i18n, "err.copyFailed", "复制失败，请手动选中复制", "Copy failed, please copy manually"),
         { kind: "error", timeout: 3500 }
       );

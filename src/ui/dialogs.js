@@ -27,6 +27,19 @@ import {
   populateLangSelect,
   copyText,
 } from "./dom.js";
+import {
+  allocateDialogZIndex,
+  bringLayerToFront,
+  hasHighOverlayOpen,
+  notifyPlugin,
+  NUDGE_LAYER_Z_INDEX,
+} from "./overlay.js";
+import {
+  CUSTOM_GPT_PROVIDER_LINKS,
+  getServiceConsoleInfo,
+  openExternalUrl,
+} from "../core/service-links.js";
+import { openInkTransSettingsDialog } from "./settings-dialog.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -144,14 +157,10 @@ function makeI18nHelper(i18n, ctx) {
 }
 
 function notify(ctx, msg, kind = "info", timeout) {
-  try {
-    ctx?.ui?.notice?.(String(msg || ""), {
-      kind,
-      timeout: timeout ?? (kind === "error" ? 5000 : 3000),
-    });
-  } catch {
-    // 忽略宿主通知异常
-  }
+  notifyPlugin(ctx, String(msg || ""), {
+    kind,
+    timeout: timeout ?? (kind === "error" ? 5000 : 3000),
+  });
 }
 
 function getServiceLabel(services, svcOrId, settings, i18n) {
@@ -263,7 +272,8 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
 
     const layer = el("div", {
       class: "mzt-dialog-layer",
-      dataset: { plugin: "morz-translate" },
+      dataset: { plugin: "morz-translate", morzOverlay: "true" },
+      style: { zIndex: String(allocateDialogZIndex()) },
     });
     const cardStyle = width ? { width: `min(${width}px, calc(100vw - 32px))` } : undefined;
     const card = el("div", {
@@ -358,15 +368,25 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
 
     head.addEventListener("mousedown", onHeadMouseDown);
 
+    const onCardFocusMouseDown = () => {
+      bringLayerToFront(layer);
+      if (openCards.has(handle)) {
+        openCards.delete(handle);
+        openCards.add(handle);
+      }
+    };
+    card.addEventListener("mousedown", onCardFocusMouseDown, true);
+
     const onKeyDown = (ev) => {
       if (ev.key !== "Escape" || ev.defaultPrevented) return;
-      // 仅关闭最新打开的浮卡
+      // 仅关闭最新打开/最顶层的浮卡，并在捕获阶段拦截以防关闭下层 Morz 设置模态框
       const all = [...openCards];
       if (all[all.length - 1] !== handle) return;
       ev.preventDefault();
+      ev.stopPropagation();
       handle.close();
     };
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
 
     const handle = {
       kind,
@@ -375,6 +395,13 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
       head,
       body,
       foot,
+      bringToFront() {
+        bringLayerToFront(layer);
+        if (openCards.has(handle)) {
+          openCards.delete(handle);
+          openCards.add(handle);
+        }
+      },
       onCleanup(fn) {
         if (typeof fn === "function") extraCleanups.add(fn);
       },
@@ -387,7 +414,8 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
         closed = true;
         if (activeDragEnd) activeDragEnd();
         head.removeEventListener("mousedown", onHeadMouseDown);
-        document.removeEventListener("keydown", onKeyDown);
+        card.removeEventListener("mousedown", onCardFocusMouseDown, true);
+        document.removeEventListener("keydown", onKeyDown, true);
         for (const fn of [...extraCleanups]) {
           try {
             fn();
@@ -594,7 +622,9 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
 
   const openQuickPick = ({ title, placeholder, emptyText, items, onPick, onCancel }) => {
     if (disposed) return { close() {} };
-    if (typeof ctx?.ui?.quickPick === "function") {
+    // 当页面存在高阶模态（如 Morz 设置 9998 或插件浮卡 10100+）时，宿主 quickPick (.palette-backdrop: 950) 会被遮挡；
+    // 自动切换至 10100+ 顶层降级 QuickPick，彻底消除遮挡。
+    if (!hasHighOverlayOpen() && typeof ctx?.ui?.quickPick === "function") {
       try {
         const handle = ctx.ui.quickPick({
           placeholder: placeholder || title,
@@ -933,6 +963,12 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
         value: "clearCacheAndHistory",
       },
       {
+        label: L("qp.openHelp", "使用帮助与新手指南", "Help & Quick Start"),
+        detail: L("qp.actHelpDesc", "免密钥开箱用法、PDF/表格适配、防打扰触发方式与常见问答", "Quick start, PDF/table tips, trigger modes & FAQ"),
+        icon: "help",
+        value: "openHelp",
+      },
+      {
         label: L("qp.openSupport", "支持与赞助 ☕", "Support & Sponsor ☕"),
         detail: L("qp.actSupportDesc", "开源免费，请作者喝杯咖啡或前往 GitHub 反馈", "Free & open-source · Buy a coffee or visit GitHub"),
         icon: "coffee",
@@ -950,6 +986,11 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
           switch (act) {
             case "openSettings":
               await (actions.onOpenSettings || actions.openSettings)?.();
+              break;
+            case "openHelp":
+              if (typeof actions.openHelp === "function") actions.openHelp();
+              else if (typeof actions.onOpenHelp === "function") actions.onOpenHelp();
+              else openHelpDialog();
               break;
             case "openSupport":
               if (typeof actions.openSupport === "function") actions.openSupport();
@@ -1228,11 +1269,39 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
       el("span", { text: L("btn.testKey", "一键测试", "Test key") })
     );
 
+    const openConsoleBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        title: L("btn.openServiceConsole", "打开当前服务申请页 / 控制台 ↗", "Open API Console ↗"),
+        on: {
+          click: () => {
+            const targetId = testSvcSelect.value || rt?.settings?.translateService || "";
+            const info = getServiceConsoleInfo(targetId, rt?.settings);
+            if (!info?.url) {
+              notify(
+                ctx,
+                L("msg.serviceNoKeyNeeded", "该服务为免密钥服务，无需申请 API Key。", "This service needs no API key."),
+                "info"
+              );
+              return;
+            }
+            openExternalUrl(info.url, { ctx, notify: (m, o) => notify(ctx, m, o?.kind) });
+            notify(ctx, `${isZh() ? "已打开" : "Opened"}：${isZh() ? info.labelZh : info.labelEn}`, "info", 2200);
+          },
+        },
+      },
+      svgIcon("external", 12),
+      el("span", { text: L("btn.apiConsoleShort", "申请 / 控制台", "Console") })
+    );
+
     const testRow = el(
       "div",
-      { class: "mzt-row" },
+      { class: "mzt-row", style: { flexWrap: "wrap" } },
       el("span", { class: "mzt-muted", text: L("dlg.keyMgrTestLabel", "快速测试：", "Test:") }),
       testSvcSelect,
+      openConsoleBtn,
       testBtn
     );
 
@@ -1528,6 +1597,30 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
         el("span", { text: L("btn.test", "测试", "Test") })
       );
 
+      const slotConsoleBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          title: L("btn.openServiceConsole", "打开对应平台控制台 ↗", "Open Provider Console ↗"),
+          on: {
+            click: () => {
+              const info = getServiceConsoleInfo(slot.id, {
+                ...(rt?.settings || {}),
+                [`${slot.id}Name`]: nameInput.value.trim(),
+                [`${slot.id}Endpoint`]: endpointInput.value.trim(),
+              });
+              if (info?.url) {
+                openExternalUrl(info.url, { ctx });
+                notify(ctx, `${isZh() ? "已打开" : "Opened"}：${isZh() ? info.labelZh : info.labelEn}`, "info", 2200);
+              }
+            },
+          },
+        },
+        svgIcon("external", 12),
+        el("span", { text: L("btn.apiConsoleShort", "控制台", "Console") })
+      );
+
       const section = el(
         "div",
         {
@@ -1547,7 +1640,7 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
             class: "mzt-form-label",
             text: `${L("dlg.slotLabel", "槽位", "Slot")} ${slot.index} (${slot.id})`,
           }),
-          el("div", { class: "mzt-row", style: { gap: "6px" } }, slotStatus, slotTestBtn)
+          el("div", { class: "mzt-row", style: { gap: "6px" } }, slotStatus, slotConsoleBtn, slotTestBtn)
         ),
         el("div", { class: "mzt-row" }, nameInput, counterEl, formatSelect),
         el(
@@ -2560,7 +2653,11 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     thanksBtn.addEventListener("click", async () => {
       syncSupporterUi(true);
       try {
-        await ctx?.storage?.set?.("supporter", true);
+        if (typeof rt?.setSupporterFlag === "function") {
+          await rt.setSupporterFlag(true);
+        } else {
+          await ctx?.storage?.set?.("supporter", true);
+        }
       } catch {
         // 忽略存储写入异常
       }
@@ -2615,10 +2712,543 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     return dlg;
   };
 
+  // ════════════════════════ 9. 置顶确认弹窗（供设置中心未保存更改确认等场景复用） ════════════════════════
+  const openConfirmDialog = ({
+    title,
+    message,
+    saveText,
+    discardText,
+    cancelText,
+    onSave,
+    onDiscard,
+    onCancel,
+  } = {}) => {
+    const dlg = createFloatingCard({
+      kind: "confirm",
+      title: title || L("dlg.confirmTitle", "确认操作", "Confirm"),
+      iconName: "alert",
+      width: 420,
+      cardClass: "mzt-confirm-card",
+    });
+    if (!dlg) return null;
+
+    let handled = false;
+    dlg.body.appendChild(
+      el("div", {
+        class: "mzt-confirm-msg",
+        text: message || "",
+      })
+    );
+
+    const cancelBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: cancelText || L("btn.cancel", "取消", "Cancel"),
+      on: {
+        click: () => {
+          handled = true;
+          dlg.close(true);
+          onCancel?.();
+        },
+      },
+    });
+
+    const discardBtn =
+      typeof onDiscard === "function"
+        ? el("button", {
+            type: "button",
+            class: "mzt-btn mzt-danger",
+            text: discardText || L("btn.discard", "放弃更改", "Discard"),
+            on: {
+              click: () => {
+                handled = true;
+                dlg.close(true);
+                onDiscard();
+              },
+            },
+          })
+        : null;
+
+    const saveBtn =
+      typeof onSave === "function"
+        ? el("button", {
+            type: "button",
+            class: "mzt-btn mzt-primary",
+            text: saveText || L("btn.saveAndClose", "保存并关闭", "Save & Close"),
+            on: {
+              click: async () => {
+                handled = true;
+                dlg.close(true);
+                await onSave();
+              },
+            },
+          })
+        : null;
+
+    dlg.onCleanup(() => {
+      if (!handled) onCancel?.();
+    });
+
+    dlg.foot.append(cancelBtn, discardBtn, saveBtn);
+    return dlg;
+  };
+
+  // ════════════════════════ 10. 用户帮助与快速上手指南（三标签，零阻断） ════════════════════════
+  const openHelpDialog = ({ initialTab = "start", isFirstInstall = false } = {}) => {
+    const zh = isZh();
+    const T = (c, e) => (zh ? c : e);
+
+    const dlg = createFloatingCard({
+      kind: "help",
+      title: isFirstInstall
+        ? T("欢迎使用墨译 · InkTrans", "Welcome to InkTrans")
+        : T("墨译 · 使用帮助与快速上手", "InkTrans · Help & Quick Start"),
+      iconName: "help",
+      width: 600,
+      cardClass: "mzt-help-card",
+    });
+    if (!dlg) return null;
+
+    if (isFirstInstall) {
+      void rt?.markOnboardingSeen?.();
+    }
+
+    const makeCard = (titleText, items) => {
+      const list = el("ul", { class: "mzt-help-list" });
+      for (const item of items) {
+        list.appendChild(el("li", { text: item }));
+      }
+      return el(
+        "div",
+        { class: "mzt-help-section" },
+        el("div", { class: "mzt-help-section-title", text: titleText }),
+        list
+      );
+    };
+
+    const buildStartTab = () => {
+      const wrap = el("div", { class: "mzt-help-panel" });
+      wrap.appendChild(
+        el(
+          "div",
+          { class: "mzt-help-banner" },
+          el("strong", {
+            text: T(
+              "无需配置 API 密钥即可立即翻译句子与查单词！",
+              "Zero API key needed to translate sentences and look up words right away!"
+            ),
+          }),
+          el("div", {
+            class: "mzt-muted",
+            text: T(
+              "插件默认启用免密「必应翻译」，并内置火山网页、有道免费、Google、CNKI 学术等 11 款免密钥引擎与自动容错备用链。首次发起翻译若出现 Morz 联网授权弹窗，点击「允许」即可正常使用。",
+              "InkTrans defaults to keyless Bing Translate with 11 built-in free engines and automatic fallback. Click Allow if Morz asks for network permission on first translation."
+            ),
+          })
+        )
+      );
+      wrap.appendChild(
+        makeCard(T("一、三种划词触发模式（拒绝打扰）", "1. Three Selection Trigger Modes"), [
+          T("划词立即弹出（默认）：在正文、表格、PDF 或 TXT 中选中文本即弹出小窗。", "Auto Pop-up (default): Instant pop-up on selecting text in notes, tables, PDFs, or TXT."),
+          T("悬浮图标模式（推荐无打扰）：选中后只在选区右侧浮现精致小图标，光标轻停即可展窗，平时完全不挡字。", "Floating Icon (distraction-free): Shows a tiny icon beside selection; hover or click to translate."),
+          T("修饰键触发模式：划词松手时按住 Alt（推荐无冲突）/ Ctrl / Shift，或常规划选后单敲一下修饰键再触发，不干扰 Ctrl+C 复制。", "Modifier Key Mode: Hold Alt/Ctrl/Shift at release, or select normally then tap the modifier alone."),
+        ])
+      );
+      wrap.appendChild(
+        makeCard(T("二、如何升级为付费 API 或大模型翻译？", "2. Using Paid APIs or LLMs (Optional)"), [
+          T("打开「设置中心 → 服务与密钥」，切换至 DeepL、百度、腾讯、阿里、DeepSeek、ChatGPT、Claude、Gemini 或本地 Ollama。", "Open Settings → Services & Keys and pick DeepL, OpenAI, Claude, Gemini, DeepSeek, or local Ollama."),
+          T("所选服务卡片顶部均配有「官网控制台 / 申请密钥 ↗」直达按钮，填好密钥后点「测试连通性」验证，点「应用」即可不关窗生效。", "Each engine card includes a direct API Console link, live Test Connection button, and Apply-without-closing."),
+          T("若不慎切换到未配密钥的服务导致报错，错误卡片上可直接点击「切回免密必应立即翻译」。", "If an unconfigured keyed engine fails, click 'Use Free Bing Now' directly on the error card."),
+        ])
+      );
+      return wrap;
+    };
+
+    const buildFeaturesTab = () => {
+      const wrap = el("div", { class: "mzt-help-panel" });
+      wrap.appendChild(
+        makeCard(T("全文件与富文本场景适配", "Supported Documents & Formats"), [
+          T("Markdown 正文与表格：编辑模式、阅读模式以及 Markdown 表格单元格内均可直接划词翻译。", "Markdown & Tables: Works in Live Preview, Reading Mode, and directly inside table cells."),
+          T("PDF 与 TXT 文件：支持 Morz 内置 PDF 阅读器与 TXT 文本划词；PDF 自动修复双栏错行、连字拆分（ﬁ/ﬂ）、断词连字符与孤立页码。", "PDF & TXT: Supports PDF.js text layers, DOCX/HTML previews, and TXT files with automatic PDF reflow & ligature cleanup."),
+          T("层层递进查词卡片：选中单个单词默认仅显示音标与核心释义，保持小巧；点击底部「词形 / 同义词 / 短语 / 例句」胶囊按需逐层展开。", "Progressive Dictionary Cards: Shows phonetics and core meanings first; click pills to reveal forms, synonyms, phrases, and examples."),
+        ])
+      );
+      wrap.appendChild(
+        makeCard(T("高效工作流工具", "Productivity Workflows"), [
+          T("加入笔记（5 种模式）：追加译文、引用块、折叠标注、替换原文或自定义模板。", "Add to Note (5 modes): Append, Blockquote, Callout, Replace, or Custom Template."),
+          T("跨段拼接：按住 Ctrl/⌘ 连续划词可自动拼接多段内容一起翻译。", "Concatenate: Hold Ctrl/⌘ while selecting multiple passages to translate together."),
+          T("多引擎同屏对比 & 整篇文档翻译：支持同时对比多家引擎译文，或一键生成双语对照 / 纯译文新文件（不覆盖原稿）。", "Multi-engine Comparison & Full-document Translation: Compare engines side by side or generate bilingual copies safely."),
+        ])
+      );
+      return wrap;
+    };
+
+    const buildFaqTab = () => {
+      const wrap = el("div", { class: "mzt-help-panel" });
+      wrap.appendChild(
+        makeCard(T("快捷入口与快捷键", "Quick Access & Shortcuts"), [
+          T("命令面板：按 Ctrl/⌘+P 搜索「墨译」即可调用全部命令（翻译选区、打开侧栏、多引擎对比、整篇翻译、设置、帮助）。", "Command Palette: Search 'InkTrans' for all actions (translate, side panel, comparison, settings, help)."),
+          T("状态栏：左键单击底部「墨译」切换翻译侧栏，右键单击弹出快捷动作菜单。", "Status Bar: Left-click toggles side panel; right-click opens quick actions."),
+          T("自定义快捷键：在「设置中心 → 界面与快捷键」中可自由绑定划词翻译、侧栏与对比窗口快捷键。", "Custom Hotkeys: Configure shortcuts in Settings → UI & Shortcuts."),
+        ])
+      );
+      wrap.appendChild(
+        makeCard(T("常见问题排查", "Troubleshooting FAQ"), [
+          T("Q：为什么选中中文没有自动弹窗？\nA：默认已将中文加入「禁用自动翻译源语言」（防母语误触）；若想中译英，可在设置里清空禁用列表或用快捷键/右键手动翻译，开启「第二目标语言」后会自动中英互译。", "Q: Why doesn't selecting my native language auto-popup? A: It's in the auto-skip list by default. Trigger manually or adjust Skip Languages in Settings."),
+          T("Q：为什么切换到 DeepL / ChatGPT 提示无法翻译？\nA：带 🗝️ 标记的引擎需要您自行在官网控制台申请 API 密钥；免费使用请保持「必应 / 火山网页 / 有道免费 / Google」等无徽标免密引擎。", "Q: Why do 🗝️ engines fail initially? A: They require an API key from their official console; free engines without 🗝️ work immediately."),
+          T("Q：为什么点击 PDF 某页无法划词？\nA：仅包含文本层的 PDF 支持划词；纯图片扫描版 PDF 需先进行 OCR。", "Q: Why can't some PDFs be selected? A: Only PDFs with a text layer can be selected; scanned image PDFs require OCR first."),
+        ])
+      );
+      return wrap;
+    };
+
+    const helpTabs = [
+      { id: "start", label: T("快速上手", "Quick Start"), build: buildStartTab },
+      { id: "features", label: T("功能与场景", "Features"), build: buildFeaturesTab },
+      { id: "faq", label: T("快捷键与问答", "Shortcuts & FAQ"), build: buildFaqTab },
+    ];
+
+    const tabBar = el("div", { class: "mzt-settings-tabs", role: "tablist" });
+    const contentHost = el("div", { class: "mzt-help-content" });
+    const btnMap = new Map();
+
+    const switchTab = (tabId) => {
+      const target = helpTabs.find((t) => t.id === tabId) || helpTabs[0];
+      for (const [id, btn] of btnMap.entries()) {
+        const active = id === target.id;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+      }
+      contentHost.replaceChildren(target.build());
+      contentHost.scrollTop = 0;
+    };
+
+    for (const t of helpTabs) {
+      const b = el("button", {
+        type: "button",
+        class: "mzt-settings-tab",
+        role: "tab",
+        text: t.label,
+        on: { click: () => switchTab(t.id) },
+      });
+      btnMap.set(t.id, b);
+      tabBar.appendChild(b);
+    }
+
+    dlg.body.classList.add("mzt-help-body");
+    dlg.body.append(tabBar, contentHost);
+    switchTab(initialTab);
+
+    const openSetBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: () => {
+            openSettingsDialog({ initialTab: "services" });
+          },
+        },
+      },
+      svgIcon("settings", 13),
+      el("span", { text: T("打开设置中心", "Open Settings") })
+    );
+
+    const openTriggerBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: () => {
+            openSettingsDialog({ initialTab: "trigger" });
+          },
+        },
+      },
+      svgIcon("sparkle", 13),
+      el("span", { text: T("选择划词方式", "Trigger Modes") })
+    );
+
+    const doneBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-primary",
+      text: isFirstInstall ? T("我知道了，开始使用", "Got it, let's start") : T("关闭", "Close"),
+      on: {
+        click: () => {
+          void rt?.markOnboardingSeen?.();
+          dlg.close(true);
+        },
+      },
+    });
+
+    dlg.foot.classList.add("mzt-settings-foot");
+    dlg.foot.append(
+      el("div", { class: "mzt-row", style: { gap: "6px" } }, openSetBtn, openTriggerBtn),
+      doneBtn
+    );
+    return dlg;
+  };
+
+  // ════════════════════════ 11. 长期使用温和咖啡提示（非阻断角落卡，绝不反复打扰） ════════════════════════
+  let activeSponsorNudgeEl = null;
+
+  const closeSponsorNudge = () => {
+    if (activeSponsorNudgeEl) {
+      try {
+        activeSponsorNudgeEl.remove();
+      } catch {
+        // 忽略
+      }
+      activeSponsorNudgeEl = null;
+    }
+  };
+
+  const openSponsorNudge = ({ translationCount = 0 } = {}) => {
+    if (disposed || typeof document === "undefined" || !document.body) return null;
+    // 若用户正在操作模态框或对话框，不打扰
+    if (hasHighOverlayOpen()) return null;
+    closeSponsorNudge();
+
+    void rt?.markSponsorPromptAction?.("shown");
+
+    const zh = isZh();
+    const T = (c, e) => (zh ? c : e);
+    const countText = translationCount > 0 ? String(translationCount) : "35+";
+
+    const layer = el("div", {
+      class: "mzt-sponsor-nudge-layer",
+      dataset: { plugin: "morz-translate", morzOverlay: "true" },
+      style: { zIndex: String(NUDGE_LAYER_Z_INDEX) },
+    });
+
+    const card = el("div", {
+      class: "mzt-sponsor-nudge",
+      role: "dialog",
+      aria: { modal: "false", label: T("支持墨译", "Support InkTrans") },
+    });
+
+    const closeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-icon-btn",
+        title: T("关闭", "Close"),
+        aria: { label: T("关闭", "Close") },
+        on: {
+          click: () => {
+            void rt?.markSponsorPromptAction?.("snooze");
+            closeSponsorNudge();
+          },
+        },
+      },
+      svgIcon("close", 13)
+    );
+
+    const head = el(
+      "div",
+      { class: "mzt-nudge-head" },
+      el(
+        "div",
+        { class: "mzt-row", style: { gap: "6px" } },
+        makeDialogSvg("coffee", 14),
+        el("strong", { text: T("墨译 · 一点小小陪伴", "Enjoying InkTrans?") })
+      ),
+      closeBtn
+    );
+
+    const desc = el("div", {
+      class: "mzt-nudge-desc",
+      text: T(
+        `墨译已陪你完成 ${countText} 次翻译，完全免费开源、无广告。如果它帮你省下了时间，愿意请作者喝杯咖啡吗？`,
+        `InkTrans has helped with ${countText} translations — free, open-source, and ad-free. Would you like to buy the author a coffee?`
+      ),
+    });
+
+    const coffeeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-primary",
+        on: {
+          click: () => {
+            void rt?.markSponsorPromptAction?.("support");
+            closeSponsorNudge();
+            openSupportDialog();
+          },
+        },
+      },
+      makeDialogSvg("coffee", 13),
+      el("span", { text: T("请喝杯咖啡", "Buy a coffee") })
+    );
+
+    const laterBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: T("以后再说", "Later"),
+      on: {
+        click: () => {
+          void rt?.markSponsorPromptAction?.("snooze");
+          closeSponsorNudge();
+        },
+      },
+    });
+
+    const neverBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: T("不再提示", "Don't ask again"),
+      on: {
+        click: () => {
+          void rt?.markSponsorPromptAction?.("dismiss");
+          closeSponsorNudge();
+        },
+      },
+    });
+
+    const foot = el("div", { class: "mzt-nudge-actions" }, coffeeBtn, laterBtn, neverBtn);
+    card.append(head, desc, foot);
+    layer.appendChild(card);
+    document.body.appendChild(layer);
+    activeSponsorNudgeEl = layer;
+
+    return {
+      element: card,
+      close: closeSponsorNudge,
+    };
+  };
+
+  // ════════════════════════ 11b. 首次安装新手引导角落卡（仅显示一次，零阻断） ════════════════════════
+  const openWelcomeNudge = () => {
+    if (disposed || typeof document === "undefined" || !document.body) return null;
+    if (hasHighOverlayOpen()) return null;
+    closeSponsorNudge();
+
+    const zh = isZh();
+    const T = (c, e) => (zh ? c : e);
+
+    const layer = el("div", {
+      class: "mzt-sponsor-nudge-layer",
+      dataset: { plugin: "morz-translate", morzOverlay: "true" },
+      style: { zIndex: String(NUDGE_LAYER_Z_INDEX) },
+    });
+
+    const card = el("div", {
+      class: "mzt-sponsor-nudge mzt-welcome-nudge",
+      role: "dialog",
+      aria: { modal: "false", label: T("欢迎使用墨译", "Welcome to InkTrans") },
+    });
+
+    const markSeenAndClose = () => {
+      void rt?.markOnboardingSeen?.();
+      closeSponsorNudge();
+    };
+
+    const closeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-icon-btn",
+        title: T("关闭", "Close"),
+        aria: { label: T("关闭", "Close") },
+        on: { click: markSeenAndClose },
+      },
+      svgIcon("close", 13)
+    );
+
+    const head = el(
+      "div",
+      { class: "mzt-nudge-head" },
+      el(
+        "div",
+        { class: "mzt-row", style: { gap: "6px" } },
+        svgIcon("languages", 14),
+        el("strong", { text: T("欢迎使用墨译 · InkTrans", "Welcome to InkTrans") })
+      ),
+      closeBtn
+    );
+
+    const desc = el("div", {
+      class: "mzt-nudge-desc",
+      text: T(
+        "已内置 11 款免密钥引擎（默认必应），无需配置 API 密钥即可直接在正文、表格、PDF 与 TXT 中划词翻译！也可按习惯切换为「悬浮图标」或「修饰键」无打扰触发。",
+        "Includes 11 built-in keyless engines (Bing by default) — select text in notes, tables, PDFs, or TXT to translate immediately with zero API setup!"
+      ),
+    });
+
+    const guideBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-primary",
+        on: {
+          click: () => {
+            markSeenAndClose();
+            openHelpDialog({ initialTab: "start", isFirstInstall: true });
+          },
+        },
+      },
+      svgIcon("help", 13),
+      el("span", { text: T("查看使用帮助", "Quick Start Guide") })
+    );
+
+    const triggerBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        text: T("划词方式", "Trigger Mode"),
+        on: {
+          click: () => {
+            markSeenAndClose();
+            openSettingsDialog({ initialTab: "trigger" });
+          },
+        },
+      }
+    );
+
+    const okBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: T("知道了", "Got it"),
+      on: { click: markSeenAndClose },
+    });
+
+    const foot = el("div", { class: "mzt-nudge-actions" }, guideBtn, triggerBtn, okBtn);
+    card.append(head, desc, foot);
+    layer.appendChild(card);
+    document.body.appendChild(layer);
+    activeSponsorNudgeEl = layer;
+
+    return {
+      element: card,
+      close: markSeenAndClose,
+    };
+  };
+
+  // ════════════════════════ 12. 墨译专属分标签设置中心 ════════════════════════
+  const openSettingsDialog = ({ initialTab = "services" } = {}) => {
+    return openInkTransSettingsDialog({
+      ctx,
+      rt,
+      i18n,
+      services,
+      createFloatingCard,
+      openConfirmDialog,
+      openKeyManager,
+      openCustomGptRenamer,
+      openHelpDialog,
+      openSupportDialog,
+      openNativeSettings: actions.openNativeSettings,
+      initialTab,
+    });
+  };
+
   // ── 彻底销毁所有打开的 QuickPick 与浮卡 ──
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+
+    closeSponsorNudge();
 
     for (const qp of [...activeQuickPicks]) {
       try {
@@ -2651,6 +3281,13 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     openDocTranslateProgress,
     openSupportDialog,
     openSupport: openSupportDialog,
+    openHelpDialog,
+    openHelp: openHelpDialog,
+    openSettingsDialog,
+    openConfirmDialog,
+    openSponsorNudge,
+    openWelcomeNudge,
+    closeSponsorNudge,
     dispose,
   };
 }

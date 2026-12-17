@@ -1,4 +1,4 @@
-/* InkTrans (墨译) v2.2.1 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
+/* InkTrans (墨译) v2.3.0 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -2863,6 +2863,8 @@ __export(text_exports, {
   isSingleWord: () => isSingleWord,
   mergePdfLineBreaks: () => mergePdfLineBreaks,
   normalizeText: () => normalizeText,
+  optimizePdfText: () => optimizePdfText,
+  optimizePlainText: () => optimizePlainText,
   parseMarkdownBlocks: () => parseMarkdownBlocks,
   protectMarkdown: () => protectMarkdown,
   restoreMarkdown: () => restoreMarkdown,
@@ -3603,10 +3605,32 @@ function parseMarkdownBlocks(content) {
   }
   return blocks;
 }
-var MD_STRUCTURAL_LINE_RE = /^[ \t]*(?:#{1,6}[ \t]|>[ \t]?|[-*+][ \t]|\d+[.)][ \t]|\||```|~~~|\$\$|(?:-{3,}|\*{3,}|_{3,})[ \t]*$)/;
+var MD_STRUCTURAL_LINE_RE = /^[ \t]*(?:#{1,6}[ \t]|>[ \t]?|[-*+•◦▪▸‣][ \t]|\d+[.)][ \t]|[（(][a-zA-Z0-9一二三四五六七八九十]+[）)][ \t]|\||```|~~~|\$\$|(?:-{3,}|\*{3,}|_{3,}|={3,})[ \t]*$)/;
 var SENTENCE_END_RE = /[.!?:;。！？：；…»”"'\])]\s*$/;
+var ACADEMIC_ABBREV_END_RE = /(?:^|[\s(])(?:e\.g|i\.e|et\s+al|etc|vs|cf|al|fig|figs|eq|eqs|tab|ref|refs|sec|ch|chap|vol|no|nos|pp|p|dr|mr|mrs|ms|prof|st|inc|ltd|dept|univ|approx|resp|est|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$/i;
+var GENUINE_HYPHEN_PREFIX_RE = /(?:^|[\s([{"'“‘])(?:self|non|pre|post|multi|anti|sub|super|inter|intra|cross|high|low|long|short|well|real|full|half|mid|semi|co|re|ex|pro|anti|quasi|pseudo|meta|micro|macro|nano|bio|geo|eco|auto|two|three|four|state|end|open|free|fine|wide|time|data|deep|zero|one|e|x|t|n)-$/i;
 var CJK_TAIL_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]$/;
 var CJK_HEAD_RE = /^[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+var PDF_SECTION_HEADING_RE = /^(?:(?:\d+(?:\.\d+)*\.?|[IVX]+\.)\s+[A-Z\u4e00-\u9fff]|(?:Abstract|Introduction|Background|Methods?|Methodology|Results?|Discussion|Conclusion|Conclusions|References|Acknowledgments?|Appendix|Keywords?|摘要|引言|方法|结果|讨论|结论|参考文献)\b)/;
+var PDF_CAPTION_START_RE = /^(?:Fig(?:ure|\.)?|Table|Tab\.|Algorithm|Eq(?:uation|\.)?|Scheme|图|表)\s*\d+/i;
+var PDF_PAGE_NOISE_RE = /^(?:[-–—·•\s]*\d{1,4}[-–—·•\s]*|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|\d+\s*\/\s*\d+|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$/i;
+var PDF_LIGATURE_MAP = {
+  "ﬀ": "ff",
+  "ﬁ": "fi",
+  "ﬂ": "fl",
+  "ﬃ": "ffi",
+  "ﬄ": "ffl",
+  "ﬅ": "st",
+  "ﬆ": "st",
+  "Ĳ": "IJ",
+  "ĳ": "ij"
+};
+var PDF_LIGATURE_RE = /[\uFB00-\uFB06\u0132\u0133]/g;
+function isRealSentenceEnd(lineTrimmed) {
+  if (!SENTENCE_END_RE.test(lineTrimmed)) return false;
+  if (ACADEMIC_ABBREV_END_RE.test(lineTrimmed)) return false;
+  return true;
+}
 function mergePdfLineBreaks(str) {
   if (typeof str !== "string" || !str.includes("\n")) return typeof str === "string" ? str : "";
   const lines = str.replace(/\r\n?/g, "\n").split("\n");
@@ -3657,11 +3681,24 @@ function mergePdfLineBreaks(str) {
       out.push(line);
       continue;
     }
-    if (/[A-Za-z]{2,}-$/.test(prevTrim) && /^[a-z]/.test(trimmed)) {
+    if ((PDF_CAPTION_START_RE.test(trimmed) || PDF_SECTION_HEADING_RE.test(trimmed)) && isRealSentenceEnd(prevTrim)) {
+      out.push(line);
+      continue;
+    }
+    if (prevTrim.endsWith("­") && /^[A-Za-z]/.test(trimmed)) {
       out[out.length - 1] = prevTrim.slice(0, -1) + trimmed;
       continue;
     }
-    if (SENTENCE_END_RE.test(prevTrim)) {
+    if (/[A-Za-z]{2,}[-‐‑−]$/.test(prevTrim) && /^[a-z]/.test(trimmed)) {
+      const normalizedPrev = prevTrim.slice(0, -1) + "-";
+      if (GENUINE_HYPHEN_PREFIX_RE.test(normalizedPrev)) {
+        out[out.length - 1] = normalizedPrev + trimmed;
+      } else {
+        out[out.length - 1] = prevTrim.slice(0, -1) + trimmed;
+      }
+      continue;
+    }
+    if (isRealSentenceEnd(prevTrim)) {
       out.push(line);
       continue;
     }
@@ -3669,6 +3706,63 @@ function mergePdfLineBreaks(str) {
     out[out.length - 1] = `${prevTrim}${joiner}${trimmed}`;
   }
   return out.join("\n");
+}
+function optimizePdfText(str) {
+  if (typeof str !== "string" || !str) return "";
+  let out = str.replace(/\r\n?/g, "\n");
+  out = out.replace(PDF_LIGATURE_RE, (ch) => PDF_LIGATURE_MAP[ch] || ch);
+  out = out.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F]/g, " ");
+  out = out.replace(/\u00AD[ \t]*\n[ \t]*/g, "").replace(/\u00AD/g, "");
+  const rawLines = out.split("\n");
+  if (rawLines.length >= 3) {
+    const filtered = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const cur = rawLines[i].trim();
+      const prevNonEmpty = i > 0 ? rawLines[i - 1].trim() : "";
+      const nextNonEmpty = i + 1 < rawLines.length ? rawLines[i + 1].trim() : "";
+      if (cur && prevNonEmpty && nextNonEmpty && PDF_PAGE_NOISE_RE.test(cur) && /\p{L}/u.test(prevNonEmpty) && /\p{L}/u.test(nextNonEmpty)) {
+        continue;
+      }
+      filtered.push(rawLines[i]);
+    }
+    out = filtered.join("\n");
+  }
+  out = out.replace(/([A-Za-z]{2,})[ \t]+(ff[il]?|fi|fl)[ \t]+([a-z]{2,})/g, "$1$2$3");
+  out = mergePdfLineBreaks(out);
+  out = out.replace(/\b([A-Za-z]{3,})[-‐‑][ \t]+([a-z]{2,})\b/g, (match, left, right) => {
+    if (GENUINE_HYPHEN_PREFIX_RE.test(`${left}-`)) {
+      return `${left}-${right}`;
+    }
+    if (/^(?:and|or|to|of|in|on|at|by|for|with|from|the|a|an|is|are|was|were|be|as|that|which|but|not)$/i.test(right)) {
+      return match;
+    }
+    return `${left}${right}`;
+  });
+  out = out.split("\n").map((line) => {
+    const cjkGapMatches = line.match(/[\u4e00-\u9fff][ \t]+(?=[\u4e00-\u9fff])/g);
+    let nextLine = line;
+    if (cjkGapMatches && cjkGapMatches.length >= 2) {
+      nextLine = nextLine.replace(/([\u4e00-\u9fff])[ \t]+(?=[\u4e00-\u9fff])/g, "$1");
+    }
+    nextLine = nextLine.replace(/[ \t]+([，。；：！？、）】》」』])/g, "$1");
+    nextLine = nextLine.replace(/([，。；：！？、）】》」』])[ \t]+(?=[\u4e00-\u9fff])/g, "$1");
+    nextLine = nextLine.replace(/([（【《「『])[ \t]+/g, "$1");
+    nextLine = nextLine.replace(/(\S)[ \t]+([,.;:!?])(?=\s|$|[)\]"'])/g, "$1$2");
+    nextLine = nextLine.replace(/\[[ \t]*(\d+(?:[ \t]*[,–—-][ \t]*\d+)*)[ \t]*\]/g, (_, inner) => {
+      const cleanInner = inner.replace(/[ \t]*,[ \t]*/g, ", ").replace(/[ \t]*([–—-])[ \t]*/g, "$1");
+      return `[${cleanInner}]`;
+    });
+    nextLine = nextLine.replace(/(\S)[ \t]{2,}/g, "$1 ");
+    return nextLine.trimEnd();
+  }).join("\n");
+  out = out.replace(/\n{3,}/g, "\n\n");
+  return out.trim();
+}
+function optimizePlainText(str) {
+  if (typeof str !== "string" || !str) return "";
+  let out = str.replace(/\r\n?/g, "\n").replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\u00A0/g, " ");
+  out = mergePdfLineBreaks(out);
+  return out.replace(/\n{3,}/g, "\n\n").trim();
 }
 var PURE_MD_IMAGE_RE = /^!\[(?:[^\]\n\\]|\\.)*\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)$/;
 var PURE_REF_IMAGE_RE = /^!\[(?:[^\]\n\\]|\\.)*\]\[[^\]\n]*\]$/;
@@ -3751,6 +3845,373 @@ function classifySelectionContent(raw, { splitChar = "" } = {}) {
     translatable: true,
     kind: tokens.length > 0 ? "mixed" : "text"
   };
+}
+
+// src/core/service-links.js
+var service_links_exports = {};
+__export(service_links_exports, {
+  CUSTOM_GPT_PROVIDER_LINKS: () => CUSTOM_GPT_PROVIDER_LINKS,
+  SERVICE_CONSOLES: () => SERVICE_CONSOLES,
+  getServiceConsoleInfo: () => getServiceConsoleInfo,
+  openExternalUrl: () => openExternalUrl
+});
+var CUSTOM_GPT_PROVIDER_LINKS = [
+  {
+    id: "deepseek",
+    match: /deepseek/i,
+    nameZh: "DeepSeek 开放平台",
+    nameEn: "DeepSeek Platform",
+    url: "https://platform.deepseek.com/api_keys",
+    endpoint: "https://api.deepseek.com/v1",
+    model: "deepseek-chat"
+  },
+  {
+    id: "siliconflow",
+    match: /siliconflow/i,
+    nameZh: "硅基流动 SiliconFlow",
+    nameEn: "SiliconFlow",
+    url: "https://cloud.siliconflow.cn/account/ak",
+    endpoint: "https://api.siliconflow.cn/v1",
+    model: "Qwen/Qwen2.5-7B-Instruct"
+  },
+  {
+    id: "openrouter",
+    match: /openrouter/i,
+    nameZh: "OpenRouter",
+    nameEn: "OpenRouter",
+    url: "https://openrouter.ai/keys",
+    endpoint: "https://openrouter.ai/api/v1",
+    model: "openai/gpt-4o-mini"
+  },
+  {
+    id: "moonshot",
+    match: /moonshot/i,
+    nameZh: "月之暗面 Moonshot (Kimi)",
+    nameEn: "Moonshot (Kimi)",
+    url: "https://platform.moonshot.cn/console/api-keys",
+    endpoint: "https://api.moonshot.cn/v1",
+    model: "moonshot-v1-8k"
+  },
+  {
+    id: "zhipu",
+    match: /bigmodel|zhipu|z\.ai/i,
+    nameZh: "智谱开放平台 (GLM)",
+    nameEn: "Zhipu AI (GLM)",
+    url: "https://open.bigmodel.cn/usercenter/apikeys",
+    endpoint: "https://open.bigmodel.cn/api/paas/v4",
+    model: "glm-4-flash"
+  },
+  {
+    id: "volcark",
+    match: /ark\..*volces|volcengine/i,
+    nameZh: "火山方舟 (豆包)",
+    nameEn: "Volcengine Ark",
+    url: "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+    endpoint: "https://ark.cn-beijing.volces.com/api/v3",
+    model: ""
+  },
+  {
+    id: "groq",
+    match: /groq/i,
+    nameZh: "Groq Console",
+    nameEn: "Groq Console",
+    url: "https://console.groq.com/keys",
+    endpoint: "https://api.groq.com/openai/v1",
+    model: "llama-3.3-70b-versatile"
+  },
+  {
+    id: "ollama",
+    match: /localhost:11434|127\.0\.0\.1:11434|ollama/i,
+    nameZh: "Ollama 本地部署",
+    nameEn: "Ollama Local",
+    url: "https://ollama.com/download",
+    endpoint: "http://localhost:11434/api/chat",
+    model: "qwen2.5:7b"
+  }
+];
+var SERVICE_CONSOLES = Object.freeze({
+  // 国内云 API
+  youdaozhiyun: {
+    url: "https://ai.youdao.com/console/",
+    labelZh: "有道智云控制台",
+    labelEn: "Youdao AI Console",
+    keyHintZh: "在「应用总览」创建文本翻译应用，获取应用 ID 与应用密钥（格式：appKey#appSecret）",
+    keyHintEn: "Create a Text Translation app in Console to get appKey#appSecret"
+  },
+  youdaozhiyunllm: {
+    url: "https://ai.youdao.com/console/",
+    labelZh: "有道智云大模型控制台",
+    labelEn: "Youdao LLM Console",
+    keyHintZh: "在有道智云控制台开通「大模型翻译」并获取 appKey#appSecret",
+    keyHintEn: "Enable LLM Translation in Youdao AI Console to get appKey#appSecret"
+  },
+  baidu: {
+    url: "https://fanyi-api.baidu.com/manage/developer",
+    labelZh: "百度翻译开放平台",
+    labelEn: "Baidu Translate Console",
+    keyHintZh: "在开发者信息页查看 APP ID 与密钥（格式：appid#key）",
+    keyHintEn: "Copy APP ID and Secret Key from Developer Console (appid#key)"
+  },
+  baidufield: {
+    url: "https://fanyi-api.baidu.com/manage/developer",
+    labelZh: "百度垂直领域翻译控制台",
+    labelEn: "Baidu Field Translate Console",
+    keyHintZh: "开通垂直领域翻译服务后填写 appid#key（可选 #domain）",
+    keyHintEn: "Enable Vertical Domain Translation and enter appid#key[#domain]"
+  },
+  tencent: {
+    url: "https://console.cloud.tencent.com/tmt",
+    labelZh: "腾讯云机器翻译控制台",
+    labelEn: "Tencent Cloud TMT Console",
+    keyHintZh: "开通机器翻译 TMT 后，在访问管理 API 密钥页获取 SecretId#SecretKey",
+    keyHintEn: "Enable TMT and create SecretId#SecretKey in Tencent Cloud CAM",
+    secondaryUrl: "https://console.cloud.tencent.com/cam/capi",
+    secondaryLabelZh: "腾讯云 API 密钥管理",
+    secondaryLabelEn: "Tencent API Keys"
+  },
+  aliyun: {
+    url: "https://mt.console.aliyun.com/",
+    labelZh: "阿里云机器翻译控制台",
+    labelEn: "Alibaba Cloud MT Console",
+    keyHintZh: "开通机器翻译后，在 RAM 控制台获取 AccessKeyId#AccessKeySecret",
+    keyHintEn: "Enable Machine Translation and create AccessKeyId#AccessKeySecret",
+    secondaryUrl: "https://ram.console.aliyun.com/manage/ak",
+    secondaryLabelZh: "阿里云 AccessKey 管理",
+    secondaryLabelEn: "Alibaba AccessKey Console"
+  },
+  qwenmt: {
+    url: "https://bailian.console.aliyun.com/?apiKey=1",
+    labelZh: "阿里云百炼 DashScope 控制台",
+    labelEn: "Alibaba Model Studio (DashScope)",
+    keyHintZh: "在百炼控制台右上角「API-KEY」页面创建 sk-... 密钥",
+    keyHintEn: "Create a DashScope sk-... API key in Alibaba Cloud Model Studio"
+  },
+  huoshan: {
+    url: "https://console.volcengine.com/translate",
+    labelZh: "火山引擎机器翻译控制台",
+    labelEn: "Volcengine Translate Console",
+    keyHintZh: "开通机器翻译后，在密钥管理获取 AccessKeyId#SecretAccessKey",
+    keyHintEn: "Enable Translate and copy AccessKeyId#SecretAccessKey",
+    secondaryUrl: "https://console.volcengine.com/iam/keymanage/",
+    secondaryLabelZh: "火山引擎 API 密钥",
+    secondaryLabelEn: "Volcengine IAM Keys"
+  },
+  xftrans: {
+    url: "https://console.xfyun.cn/services/its",
+    labelZh: "讯飞开放平台机器翻译控制台",
+    labelEn: "iFlytek Translate Console",
+    keyHintZh: "创建应用并开通机器翻译，按 AppID#ApiSecret#ApiKey 顺序填写",
+    keyHintEn: "Create an ITS app and enter AppID#ApiSecret#ApiKey"
+  },
+  caiyun: {
+    url: "https://dashboard.caiyunapp.com/",
+    labelZh: "彩云科技开放平台",
+    labelEn: "Caiyun AI Dashboard",
+    keyHintZh: "创建机器翻译应用获取个人 Token",
+    keyHintEn: "Create a translation app to obtain your personal token"
+  },
+  niutranspro: {
+    url: "https://niutrans.com/cloud/account_info/info",
+    labelZh: "小牛翻译开放平台",
+    labelEn: "NiuTrans Console",
+    keyHintZh: "在控制台个人中心获取 API-KEY（v2 格式为 appId#apikey）",
+    keyHintEn: "Copy your API key from Account Info (or appId#apikey for v2)"
+  },
+  // 国际云 API
+  deeplfree: {
+    url: "https://www.deepl.com/your-account/keys",
+    labelZh: "DeepL API Free 密钥页",
+    labelEn: "DeepL API Keys",
+    keyHintZh: "在 DeepL 账户「API 密钥」获取以 :fx 结尾的免费计划密钥",
+    keyHintEn: "Get your DeepL API Free key (ends with :fx) from Account Keys"
+  },
+  deeplpro: {
+    url: "https://www.deepl.com/your-account/keys",
+    labelZh: "DeepL API Pro 密钥页",
+    labelEn: "DeepL Pro API Keys",
+    keyHintZh: "在 DeepL 账户「API 密钥」获取 Pro 密钥",
+    keyHintEn: "Get your DeepL Pro API key from Account Keys"
+  },
+  microsoft: {
+    url: "https://portal.azure.com/#create/Microsoft.CognitiveServicesTextTranslation",
+    labelZh: "Azure 翻译资源控制台",
+    labelEn: "Azure Translator Portal",
+    keyHintZh: "在 Azure 创建 Translator 资源，复制密钥与区域（key#region）",
+    keyHintEn: "Create an Azure Translator resource and copy key#region"
+  },
+  openl: {
+    url: "https://openl.club/api",
+    labelZh: "OpenL API 控制台",
+    labelEn: "OpenL API Portal",
+    keyHintZh: "填写格式：service1,service2#apikey",
+    keyHintEn: "Format: service1,service2#apikey"
+  },
+  wordstalk: {
+    url: "https://wordstalk.ai/",
+    labelZh: "WordsTalk 官网",
+    labelEn: "WordsTalk Website",
+    keyHintZh: "在账户中申请学术翻译 Personal API Key",
+    keyHintEn: "Obtain your Personal API Key from WordsTalk"
+  },
+  // 大模型 API
+  chatgpt: {
+    url: "https://platform.openai.com/api-keys",
+    labelZh: "OpenAI API Keys 控制台",
+    labelEn: "OpenAI API Keys",
+    keyHintZh: "创建 sk-... 密钥；如使用兼容中转，同时修改下方接口端点",
+    keyHintEn: "Create an sk-... API key; customize endpoint below for proxies"
+  },
+  azuregpt: {
+    url: "https://oai.azure.com/",
+    labelZh: "Azure OpenAI Studio",
+    labelEn: "Azure OpenAI Studio",
+    keyHintZh: "在部署详情页复制 API Key、端点 URL 与部署名称",
+    keyHintEn: "Copy API key, resource endpoint, and deployment name"
+  },
+  claude: {
+    url: "https://console.anthropic.com/settings/keys",
+    labelZh: "Anthropic Claude 控制台",
+    labelEn: "Anthropic Console",
+    keyHintZh: "在 Settings → API Keys 创建 sk-ant-... 密钥",
+    keyHintEn: "Create an sk-ant-... API key in Settings → API Keys"
+  },
+  gemini: {
+    url: "https://aistudio.google.com/apikey",
+    labelZh: "Google AI Studio (Gemini)",
+    labelEn: "Google AI Studio",
+    keyHintZh: "一键免费生成 AIza... Gemini API Key",
+    keyHintEn: "Create a Gemini AIza... API key in Google AI Studio"
+  },
+  customgpt1: {
+    url: "https://platform.deepseek.com/api_keys",
+    labelZh: "DeepSeek / 自定义模型控制台",
+    labelEn: "DeepSeek / Custom LLM Console",
+    keyHintZh: "支持 DeepSeek、硅基流动、OpenRouter、Kimi、智谱、火山方舟或本地 Ollama",
+    keyHintEn: "Supports DeepSeek, SiliconFlow, OpenRouter, Moonshot, Zhipu, Ollama, etc."
+  },
+  customgpt2: {
+    url: "https://openrouter.ai/keys",
+    labelZh: "OpenRouter / 自定义模型控制台",
+    labelEn: "OpenRouter / Custom LLM Console",
+    keyHintZh: "支持 OpenRouter、硅基流动等 OpenAI / Anthropic 兼容接口",
+    keyHintEn: "Supports OpenRouter, SiliconFlow, and any OpenAI/Anthropic gateway"
+  },
+  customgpt3: {
+    url: "https://ollama.com/download",
+    labelZh: "Ollama 官网 / 本地部署",
+    labelEn: "Ollama / Local LLM",
+    keyHintZh: "本地 Ollama（http://localhost:11434/api/chat）无需填写密钥",
+    keyHintEn: "Local Ollama (http://localhost:11434/api/chat) requires no API key"
+  },
+  llmdict: {
+    url: "https://platform.deepseek.com/api_keys",
+    labelZh: "配置大模型密钥（复用已配 LLM）",
+    labelEn: "LLM Console (reuses configured LLM)",
+    keyHintZh: "LLM 智能词典留空独立密钥时会自动复用已配置的 ChatGPT / DeepSeek / Claude / Gemini",
+    keyHintEn: "Leave key blank to automatically reuse your configured LLM engine"
+  },
+  // 本地 / 自建 / 免密可选扩展
+  deeplcustom: {
+    url: "https://github.com/OwO-Network/DeepLX",
+    labelZh: "DeepLX 自建项目主页",
+    labelEn: "DeepLX Project (GitHub)",
+    keyHintZh: "自建 DeepLX 服务说明与部署文档",
+    keyHintEn: "Self-hosted DeepLX deployment documentation"
+  },
+  libretranslate: {
+    url: "https://github.com/LibreTranslate/LibreTranslate",
+    labelZh: "LibreTranslate 开源项目",
+    labelEn: "LibreTranslate (GitHub)",
+    keyHintZh: "开源离线自建翻译服务（默认 http://localhost:5000）",
+    keyHintEn: "Open-source self-hosted translation server (default localhost:5000)"
+  },
+  mtranserver: {
+    url: "https://github.com/xxnuo/MTranServer",
+    labelZh: "MTranServer 开源项目",
+    labelEn: "MTranServer (GitHub)",
+    keyHintZh: "超轻量本地私有部署翻译服务（默认 http://localhost:8989/translate）",
+    keyHintEn: "Lightweight private local translation server"
+  },
+  nllb: {
+    url: "https://github.com/winstxnhdw/nllb-api",
+    labelZh: "NLLB 本地 API 项目",
+    labelEn: "NLLB API (GitHub)",
+    keyHintZh: "Meta NLLB-200 离线神经网络翻译服务",
+    keyHintEn: "Meta NLLB-200 self-hosted translation service"
+  },
+  pot: {
+    url: "https://pot-app.com/",
+    labelZh: "Pot 桌面端官网",
+    labelEn: "Pot Desktop Website",
+    keyHintZh: "需在本地安装并运行 Pot，并开启 HTTP 服务端口（默认 60828）",
+    keyHintEn: "Requires Pot desktop app running with local HTTP server enabled"
+  },
+  mymemory: {
+    url: "https://mymemory.translated.net/doc/usagelimits.php",
+    labelZh: "MyMemory 配额说明",
+    labelEn: "MyMemory Quota Docs",
+    keyHintZh: "免费每日 5,000 字，填写任意有效邮箱即可免注册提升至 50,000 字/天",
+    keyHintEn: "Free 5,000 chars/day; add any valid email for 50,000 chars/day"
+  }
+});
+function getServiceConsoleInfo(serviceId, settings = null) {
+  const id = String(serviceId || "").trim();
+  if (!id) return null;
+  if (/^customgpt[123]$/.test(id) && settings && typeof settings === "object") {
+    const ep = String(settings[`${id}Endpoint`] || "").trim();
+    const nm = String(settings[`${id}Name`] || "").trim();
+    const probe = `${ep} ${nm}`;
+    if (probe.trim()) {
+      for (const provider of CUSTOM_GPT_PROVIDER_LINKS) {
+        if (provider.match.test(probe)) {
+          return {
+            url: provider.url,
+            labelZh: `${provider.nameZh} 控制台`,
+            labelEn: `${provider.nameEn} Console`,
+            keyHintZh: `打开 ${provider.nameZh} 获取或管理 API Key`,
+            keyHintEn: `Open ${provider.nameEn} to manage your API key`
+          };
+        }
+      }
+    }
+  }
+  return SERVICE_CONSOLES[id] || null;
+}
+function openExternalUrl(url, { ctx, notify: notify4 } = {}) {
+  const cleanUrl = String(url || "").trim();
+  if (!cleanUrl || !/^https?:\/\//i.test(cleanUrl)) return false;
+  try {
+    if (typeof document !== "undefined" && document.body) {
+      const a = document.createElement("a");
+      a.href = cleanUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.dataset.external = "true";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return true;
+    }
+  } catch {
+  }
+  try {
+    if (typeof globalThis.window !== "undefined" && typeof globalThis.window.open === "function") {
+      globalThis.window.open(cleanUrl, "_blank", "noopener,noreferrer");
+      return true;
+    }
+  } catch {
+  }
+  try {
+    if (typeof ctx?.ui?.copy === "function") {
+      void Promise.resolve(ctx.ui.copy(cleanUrl)).catch(() => {
+      });
+    }
+    const notifier = typeof notify4 === "function" ? notify4 : ctx?.ui?.notice;
+    notifier?.(cleanUrl, { kind: "info", timeout: 4500 });
+  } catch {
+  }
+  return false;
 }
 
 // src/core/i18n.js
@@ -5093,6 +5554,9 @@ __export(settings_exports, {
   SECRET_KEYS: () => SECRET_KEYS,
   SECRET_KEY_PREFIX: () => SECRET_KEY_PREFIX2,
   SECRET_SERVICE_IDS: () => SECRET_SERVICE_IDS,
+  SELECTION_TRIGGER_MODES: () => SELECTION_TRIGGER_MODES,
+  TRIGGER_ICON_BEHAVIORS: () => TRIGGER_ICON_BEHAVIORS,
+  TRIGGER_MODIFIERS: () => TRIGGER_MODIFIERS,
   buildSettingsSchema: () => buildSettingsSchema,
   detectIsDesktop: () => detectIsDesktop,
   exportSecretsJson: () => exportSecretsJson,
@@ -11819,6 +12283,198 @@ async function executeService(serviceId, req = {}, env = {}) {
   return await svc.translate(serviceReq, serviceEnv);
 }
 
+// src/ui/overlay.js
+var overlay_exports = {};
+__export(overlay_exports, {
+  BASE_DIALOG_Z_INDEX: () => BASE_DIALOG_Z_INDEX,
+  MAX_DIALOG_Z_INDEX: () => MAX_DIALOG_Z_INDEX,
+  NUDGE_LAYER_Z_INDEX: () => NUDGE_LAYER_Z_INDEX,
+  POPUP_Z_INDEX: () => POPUP_Z_INDEX,
+  TOAST_LAYER_Z_INDEX: () => TOAST_LAYER_Z_INDEX,
+  TRIGGER_BADGE_Z_INDEX: () => TRIGGER_BADGE_Z_INDEX,
+  allocateDialogZIndex: () => allocateDialogZIndex,
+  bringLayerToFront: () => bringLayerToFront,
+  disposeOverlays: () => disposeOverlays,
+  hasHighOverlayOpen: () => hasHighOverlayOpen,
+  notifyPlugin: () => notifyPlugin
+});
+var POPUP_Z_INDEX = 70;
+var TRIGGER_BADGE_Z_INDEX = 68;
+var BASE_DIALOG_Z_INDEX = 10100;
+var MAX_DIALOG_Z_INDEX = 10280;
+var TOAST_LAYER_Z_INDEX = 10300;
+var NUDGE_LAYER_Z_INDEX = 10090;
+var nextDialogZ = BASE_DIALOG_Z_INDEX;
+var toastLayerEl = null;
+var activeToastTimers = /* @__PURE__ */ new Set();
+function isElementVisible(node) {
+  if (!node || node.hidden) return false;
+  if (node.classList?.contains("is-hidden")) return false;
+  try {
+    const st = globalThis.getComputedStyle?.(node);
+    if (st && (st.display === "none" || st.visibility === "hidden" || st.opacity === "0")) {
+      return false;
+    }
+  } catch {
+  }
+  return true;
+}
+function allocateDialogZIndex() {
+  if (nextDialogZ >= MAX_DIALOG_Z_INDEX) {
+    nextDialogZ = BASE_DIALOG_Z_INDEX;
+  }
+  return nextDialogZ++;
+}
+function bringLayerToFront(layerEl) {
+  if (!layerEl || !layerEl.style) return BASE_DIALOG_Z_INDEX;
+  const z = allocateDialogZIndex();
+  layerEl.style.zIndex = String(z);
+  return z;
+}
+function hasHighOverlayOpen() {
+  if (typeof document === "undefined" || !document.body) return false;
+  try {
+    const nodes = document.querySelectorAll(
+      ".modal-backdrop, .modal, .mzt-dialog-card, .mzt-dialog-layer .mzt-dialog-card"
+    );
+    for (const node of nodes) {
+      if (isElementVisible(node)) return true;
+    }
+  } catch {
+  }
+  return false;
+}
+function ensureToastLayer() {
+  if (typeof document === "undefined" || !document.body) return null;
+  if (toastLayerEl && toastLayerEl.isConnected) {
+    return toastLayerEl;
+  }
+  const existing = document.body.querySelector('.mzt-toast-layer[data-plugin="morz-translate"]');
+  if (existing) {
+    toastLayerEl = existing;
+    return toastLayerEl;
+  }
+  const layer = document.createElement("div");
+  layer.className = "mzt-toast-layer";
+  layer.dataset.plugin = "morz-translate";
+  layer.dataset.morzOverlay = "true";
+  layer.setAttribute("role", "status");
+  layer.setAttribute("aria-live", "polite");
+  layer.style.zIndex = String(TOAST_LAYER_Z_INDEX);
+  document.body.appendChild(layer);
+  toastLayerEl = layer;
+  return layer;
+}
+function showTopLayerToast(message, { kind = "info", timeout } = {}) {
+  const layer = ensureToastLayer();
+  if (!layer) return null;
+  const ms = typeof timeout === "number" && Number.isFinite(timeout) ? timeout : kind === "error" ? 5200 : 3200;
+  while (layer.children.length >= 4) {
+    layer.firstElementChild?.remove();
+  }
+  const item = document.createElement("div");
+  item.className = `mzt-toast mzt-toast-${kind || "info"}`;
+  const dot = document.createElement("span");
+  dot.className = "mzt-toast-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const textEl = document.createElement("span");
+  textEl.className = "mzt-toast-msg";
+  textEl.textContent = String(message || "");
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "mzt-toast-close";
+  closeBtn.setAttribute("aria-label", "Close");
+  closeBtn.textContent = "×";
+  let dismissed = false;
+  let timerId = null;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      activeToastTimers.delete(timerId);
+      timerId = null;
+    }
+    item.remove();
+    if (layer.children.length === 0 && toastLayerEl === layer) {
+      layer.remove();
+      toastLayerEl = null;
+    }
+  };
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismiss();
+  });
+  item.append(dot, textEl, closeBtn);
+  layer.appendChild(item);
+  if (ms > 0) {
+    timerId = setTimeout(dismiss, ms);
+    activeToastTimers.add(timerId);
+  }
+  return { dismiss, element: item };
+}
+function notifyPlugin(ctx, msg, kindOrOpts = "info", timeoutArg) {
+  const text = String(msg || "").trim();
+  if (!text) return null;
+  let kind = "info";
+  let timeout;
+  let forceTopLayer = false;
+  if (kindOrOpts && typeof kindOrOpts === "object") {
+    kind = kindOrOpts.kind || "info";
+    timeout = kindOrOpts.timeout;
+    forceTopLayer = Boolean(kindOrOpts.forceTopLayer);
+  } else {
+    kind = String(kindOrOpts || "info");
+    timeout = timeoutArg;
+  }
+  const effTimeout = typeof timeout === "number" && Number.isFinite(timeout) ? timeout : kind === "error" ? 5200 : 3200;
+  const overlayOpen = forceTopLayer || hasHighOverlayOpen();
+  if (overlayOpen && typeof document !== "undefined" && document.body) {
+    const handle = showTopLayerToast(text, { kind, timeout: effTimeout });
+    const hasRealHostToast = Boolean(document.body.querySelector(".toast-host"));
+    const hasHostModal = Boolean(document.body.querySelector(".modal-backdrop"));
+    if (!hasRealHostToast && !hasHostModal) {
+      try {
+        ctx?.ui?.notice?.(text, { kind, timeout: effTimeout });
+      } catch {
+      }
+    }
+    return handle;
+  }
+  try {
+    ctx?.ui?.notice?.(text, { kind, timeout: effTimeout });
+    return null;
+  } catch {
+    if (typeof document !== "undefined" && document.body) {
+      return showTopLayerToast(text, { kind, timeout: effTimeout });
+    }
+    return null;
+  }
+}
+function disposeOverlays() {
+  for (const id of [...activeToastTimers]) {
+    try {
+      clearTimeout(id);
+    } catch {
+    }
+  }
+  activeToastTimers.clear();
+  if (toastLayerEl) {
+    try {
+      toastLayerEl.remove();
+    } catch {
+    }
+    toastLayerEl = null;
+  }
+  if (typeof document !== "undefined" && document.body) {
+    try {
+      document.body.querySelectorAll('.mzt-toast-layer[data-plugin="morz-translate"], .mzt-toast-layer').forEach((n) => n.remove());
+    } catch {
+    }
+  }
+  nextDialogZ = BASE_DIALOG_Z_INDEX;
+}
+
 // src/core/settings.js
 var SECRET_KEY_PREFIX2 = "secret_";
 var SECRET_SERVICE_IDS = [
@@ -11859,6 +12515,9 @@ var SECRET_SERVICE_IDS = [
 ];
 var SECRET_KEYS = SECRET_SERVICE_IDS.map((id) => `${SECRET_KEY_PREFIX2}${id}`);
 var NOTE_INSERT_MODES = ["append", "blockquote", "callout", "replace", "custom"];
+var SELECTION_TRIGGER_MODES = ["auto", "icon", "modifier", "manual"];
+var TRIGGER_ICON_BEHAVIORS = ["hover", "click"];
+var TRIGGER_MODIFIERS = ["alt", "ctrl", "shift"];
 var LINE_HEIGHT_OPTIONS = ["1.2", "1.35", "1.5", "1.65", "1.8", "2.0"];
 var LLM_PROMPT_PRESETS2 = {
   academic: "As an academic expert with specialized knowledge in various fields, please provide a proficient and precise translation from ${langFrom} to ${langTo} of the academic text enclosed in 🔤. Preserve technical terminology, mathematical notation, Markdown formatting, and scholarly tone accurately. The text is as follows: 🔤 ${sourceText} 🔤 Please provide only the translated result without any additional explanation and remove 🔤.",
@@ -11973,8 +12632,12 @@ var DEFAULT_SETTINGS = Object.freeze({
   // ── 通用 ──
   autoTranslate: true,
   enablePopup: true,
+  selectionTriggerMode: "auto",
+  triggerIconBehavior: "hover",
+  triggerModifier: "alt",
   hidePopupTextarea: false,
   enableDict: true,
+  dictProgressiveDisclosure: true,
   showPlayBtn: true,
   autoPlay: false,
   enableNote: true,
@@ -11982,9 +12645,11 @@ var DEFAULT_SETTINGS = Object.freeze({
   noteTemplate: "\n> {{result}}\n",
   protectMarkdown: true,
   mergeLineBreaks: true,
+  enablePdfAdapter: true,
   concatKey: true,
   attachDocContext: false,
   llmStream: true,
+  sponsorReminder: true,
   // ── 服务 ──
   translateService: "bing",
   dictService: "youdaodict",
@@ -12304,14 +12969,17 @@ function normalizeSettings(raw, ctx) {
     "enablePopup",
     "hidePopupTextarea",
     "enableDict",
+    "dictProgressiveDisclosure",
     "showPlayBtn",
     "autoPlay",
     "enableNote",
     "protectMarkdown",
     "mergeLineBreaks",
+    "enablePdfAdapter",
     "concatKey",
     "attachDocContext",
     "llmStream",
+    "sponsorReminder",
     "hideUnconfiguredServices",
     "cnkiUseSplit",
     "mtranserverV3",
@@ -12336,6 +13004,15 @@ function normalizeSettings(raw, ctx) {
   out.claudeMaxTokens = clampInt(out.claudeMaxTokens, 256, 32768, DEFAULT_SETTINGS.claudeMaxTokens);
   if (!NOTE_INSERT_MODES.includes(out.noteInsertMode)) {
     out.noteInsertMode = DEFAULT_SETTINGS.noteInsertMode;
+  }
+  if (!SELECTION_TRIGGER_MODES.includes(out.selectionTriggerMode)) {
+    out.selectionTriggerMode = DEFAULT_SETTINGS.selectionTriggerMode;
+  }
+  if (!TRIGGER_ICON_BEHAVIORS.includes(out.triggerIconBehavior)) {
+    out.triggerIconBehavior = DEFAULT_SETTINGS.triggerIconBehavior;
+  }
+  if (!TRIGGER_MODIFIERS.includes(out.triggerModifier)) {
+    out.triggerModifier = DEFAULT_SETTINGS.triggerModifier;
   }
   out.sourceLanguage = safeNormalizeLang(out.sourceLanguage, "auto");
   const normTarget = safeNormalizeLang(out.targetLanguage, base.targetLanguage);
@@ -12593,7 +13270,7 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
         {
           key: `${prefix}ApiFormat`,
           label: L3(`set.${prefix}ApiFormat`, "API 协议格式", "API format"),
-          type: "radio",
+          type: "select",
           options: [
             ["openai", "OpenAI / Ollama"],
             ["anthropic", "Anthropic Messages"]
@@ -12694,10 +13371,7 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
     return fields;
   };
   const notify4 = (msg, kind = "info") => {
-    try {
-      ctx?.ui?.notice?.(msg, { kind, timeout: kind === "error" ? 6e3 : 3500 });
-    } catch {
-    }
+    notifyPlugin(ctx, msg, { kind, timeout: kind === "error" ? 6e3 : 3500 });
   };
   const generalFields = [
     // ════════════════════════ 2. 通用交互 ════════════════════════
@@ -12713,6 +13387,54 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
       type: "boolean"
     },
     {
+      key: "selectionTriggerMode",
+      label: L3("set.selectionTriggerMode", "划词触发方式", "Selection trigger mode"),
+      type: "select",
+      options: [
+        ["auto", L3("set.triggerAuto", "划词立即弹出（默认）", "Auto pop-up immediately")],
+        ["icon", L3("set.triggerIcon", "选区旁显示悬浮图标（悬停/点击触发）", "Floating icon beside selection (hover/click)")],
+        ["modifier", L3("set.triggerModifier", "按住/轻按修饰键才触发（防打扰）", "Modifier key trigger (non-intrusive)")],
+        ["manual", L3("set.triggerManual", "仅手动触发（快捷键 / 右键 / 命令）", "Manual only (hotkey / menu / command)")]
+      ],
+      help: L3(
+        "set.selectionTriggerModeHelp",
+        "不希望每次划词都被弹窗打扰时，推荐使用「悬浮图标」或「修饰键触发」。",
+        "Use Floating Icon or Modifier Key mode to avoid pop-ups interrupting normal editing."
+      ),
+      showIf: { key: "enablePopup", equals: "true" }
+    },
+    {
+      key: "triggerIconBehavior",
+      label: L3("set.triggerIconBehavior", "悬浮图标激活方式", "Floating icon activation"),
+      type: "select",
+      options: [
+        ["hover", L3("set.triggerIconHover", "光标悬停即展开（也支持点击）", "Hover to open (click also works)")],
+        ["click", L3("set.triggerIconClick", "仅点击图标展开", "Click only")]
+      ],
+      help: L3(
+        "set.triggerIconBehaviorHelp",
+        "选区右侧出现轻巧墨点图标，光标轻停 160ms 自动打开翻译小窗，避免误触。",
+        "A compact badge appears beside your selection; brief hover (160ms) or click opens translation."
+      ),
+      showIf: { key: "selectionTriggerMode", equals: "icon" }
+    },
+    {
+      key: "triggerModifier",
+      label: L3("set.triggerModifier", "划词触发修饰键", "Trigger modifier key"),
+      type: "select",
+      options: [
+        ["alt", L3("set.modAlt", "Alt / Option（推荐，不与多光标/复制冲突）", "Alt / Option (recommended, conflict-free)")],
+        ["ctrl", L3("set.modCtrl", "Ctrl / ⌘（划词松手按住或选后单敲，不干扰 Ctrl+C）", "Ctrl / Cmd (hold at release or tap alone)")],
+        ["shift", L3("set.modShift", "Shift（划词松手按住或选后单敲）", "Shift (hold at release or tap alone)")]
+      ],
+      help: L3(
+        "set.triggerModifierHelp",
+        "支持两种零冲突用法：① 划选结束松手时按住该键；② 正常划选后单独轻按一下该键（组合键如 Ctrl+C 绝不误触）。",
+        "Hold the modifier as you finish selecting, or select normally then tap the modifier key alone (combos like Ctrl+C are ignored)."
+      ),
+      showIf: { key: "selectionTriggerMode", equals: "modifier" }
+    },
+    {
       key: "hidePopupTextarea",
       label: L3("set.hidePopupTextarea", "精简弹窗（隐藏译文区，仅留操作按钮）", "Compact pop-up (hide translation text area)"),
       type: "boolean",
@@ -12724,6 +13446,17 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
       label: L3("set.enableDict", "单词自动使用词典服务", "Use dictionary for single words"),
       type: "boolean",
       help: L3("set.enableDictHelp", "选中单个单词时优先查词典（含音标/词性/例句），无结果时自动回退句子翻译。", "Routes single words to the dictionary service with automatic sentence fallback.")
+    },
+    {
+      key: "dictProgressiveDisclosure",
+      label: L3("set.dictProgressiveDisclosure", "词典弹窗层层递进展示（先看核心释义）", "Progressive dictionary cards (summary first)"),
+      type: "boolean",
+      help: L3(
+        "set.dictProgressiveDisclosureHelp",
+        "开启后查词默认仅展示音标与核心释义，保持小巧不遮挡正文；点击底部胶囊按需逐层展开词形、同义词、短语与例句。",
+        "Shows phonetics and core meanings first to keep pop-ups compact; expand forms, synonyms, phrases, and examples on demand."
+      ),
+      showIf: { key: "enableDict", equals: "true" }
     },
     {
       key: "showPlayBtn",
@@ -12744,7 +13477,7 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "noteInsertMode",
       label: L3("set.noteInsertMode", "加入笔记插入模式", "Note insertion mode"),
-      type: "radio",
+      type: "select",
       options: [
         ["append", L3("note.append", "追加译文", "Append")],
         ["blockquote", L3("note.blockquote", "引用块 (> )", "Blockquote")],
@@ -12752,7 +13485,7 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
         ["replace", L3("note.replace", "替换原文", "Replace")],
         ["custom", L3("note.custom", "自定义模板", "Custom")]
       ],
-      help: L3("set.noteInsertModeHelp", "所有写入前都会校验当前文档与选区，避免跨文档误写；阅读模式下自动禁用写入。", "Validates active document and selection before writing."),
+      help: L3("set.noteInsertModeHelp", "所有写入前都会校验当前文档与选区，避免跨文档误写；阅读模式与 PDF/附件下自动禁用写入。", "Validates active document and selection before writing."),
       showIf: { key: "enableNote", equals: "true" }
     },
     {
@@ -12774,7 +13507,17 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
       key: "mergeLineBreaks",
       label: L3("set.mergeLineBreaks", "自动合并 PDF 句中硬换行", "Auto-join soft line breaks from PDFs"),
       type: "boolean",
-      help: L3("set.mergeLineBreaksHelp", "自动合并从 PDF 复制英文时残留在句中的单个换行并修复断词连字符（保留段落空行、列表、标题与代码块）。", "Joins stray single line breaks and fixes hyphenation from copied PDF text while preserving paragraphs, lists, headings, and code blocks.")
+      help: L3("set.mergeLineBreaksHelp", "自动合并从 PDF/TXT 选中文本中残留的句中换行并修复断词连字符（保留段落空行、列表、标题与代码块）。", "Joins stray single line breaks and fixes hyphenation while preserving paragraphs, lists, headings, and code blocks.")
+    },
+    {
+      key: "enablePdfAdapter",
+      label: L3("set.enablePdfAdapter", "PDF / TXT / 表格专项划词与智能清洗", "PDF / TXT / Table selection & PDF text optimizer"),
+      type: "boolean",
+      help: L3(
+        "set.enablePdfAdapterHelp",
+        "启用后在 PDF、TXT、DOCX、HTML 附件与 Markdown 表格中均可划词翻译，并自动修复 PDF 双栏错行、连字拆分（ﬁ/ﬂ）、孤立页码与中英文断词。",
+        "Enables selection translation inside PDF, TXT, DOCX, HTML, and Markdown tables with automatic PDF layout & ligature cleanup."
+      )
     },
     {
       key: "concatKey",
@@ -12894,7 +13637,7 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "nllbMode",
       label: L3("set.nllbMode", "NLLB 后端模式", "NLLB backend mode"),
-      type: "radio",
+      type: "select",
       options: [
         ["nllb-api", "nllb-api (GET)"],
         ["nllb-serve", "nllb-serve (POST)"]
@@ -12938,7 +13681,7 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "youdaozhiyunllmModel",
       label: L3("set.youdaozhiyunllmModel", "子曰模型版本", "Youdao LLM model"),
-      type: "radio",
+      type: "select",
       options: [
         ["0", isZh ? "子曰 Pro-14B (0)" : "Pro-14B (0)"],
         ["3", isZh ? "子曰 Lite-1.5B (3)" : "Lite-1.5B (3)"]
@@ -13073,7 +13816,7 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
     {
       key: "xftransEngine",
       label: L3("set.xftransEngine", "讯飞翻译引擎", "iFlytek engine"),
-      type: "radio",
+      type: "select",
       options: [
         ["xftrans", isZh ? "讯飞自研 (itrans)" : "iFlytek Native (itrans)"],
         ["niutrans", isZh ? "讯飞小牛 (ntrans)" : "iFlytek NiuTrans (ntrans)"]
@@ -13151,6 +13894,39 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
       modelPlaceholder: "qwen2.5:7b",
       isCustom: true
     }),
+    // ── 一键直达当前服务 API 申请 / 官网控制台 ──
+    {
+      key: "openServiceConsole",
+      label: L3("set.openServiceConsole", "API 申请与控制台", "API console & key portal"),
+      type: "button",
+      value: L3("btn.openServiceConsole", "打开当前服务申请页 / 控制台 ↗", "Open API Console ↗"),
+      help: L3(
+        "set.openServiceConsoleHelp",
+        "直接跳转上方所选翻译服务的官方密钥申请页或控制台；若所选为免密钥服务，无需申请即可直接使用。",
+        "Opens the official API key portal or console for the selected translation service."
+      ),
+      action: async (values) => {
+        const targetId = values?.translateService || liveSettings.translateService;
+        const merged = { ...liveSettings, ...values || {} };
+        const info = getServiceConsoleInfo(targetId, merged);
+        if (!info?.url) {
+          notify4(
+            L3(
+              "msg.serviceNoKeyNeeded",
+              "当前所选服务为免密钥内置引擎，无需申请 API Key 即可直接使用。",
+              "The selected service requires no API key and works out of the box."
+            ),
+            "info"
+          );
+          return;
+        }
+        openExternalUrl(info.url, { ctx, notify: notify4 });
+        notify4(
+          isZh ? `已打开：${info.labelZh}（${info.url}）` : `Opened: ${info.labelEn} (${info.url})`,
+          "success"
+        );
+      }
+    },
     // ── 立即测试当前所选默认翻译服务 ──
     {
       key: "testCurrentService",
@@ -13432,6 +14208,42 @@ function buildSettingsSchema(ctx, i18n, actions = {}) {
       }
     },
     {
+      key: "openHelp",
+      label: L3("set.openHelp", "新手指南与帮助", "Help & Quick Start"),
+      type: "button",
+      value: L3("btn.openHelp", "打开使用帮助与新手指南", "Open User Guide & Help"),
+      help: L3(
+        "set.openHelpHelp",
+        "查看免密钥开箱用法、PDF/表格/TXT 划词技巧、悬浮图标与修饰键防打扰模式及常见问题。",
+        "View free-engine quick start, PDF/table/TXT tips, lightweight trigger modes, and FAQ."
+      ),
+      action: async () => {
+        try {
+          await actions.openHelp?.();
+        } catch (err) {
+          notify4(String(err?.message || err), "error");
+        }
+      }
+    },
+    {
+      key: "openSettingsCenter",
+      label: L3("set.openSettingsCenter", "墨译独立设置窗口", "InkTrans Settings Center"),
+      type: "button",
+      value: L3("btn.openSettingsCenter", "打开分标签设置窗口（支持应用 / 关窗提醒）", "Open Tabbed Settings (Apply & Unsaved Guard)"),
+      help: L3(
+        "set.openSettingsCenterHelp",
+        "提供分标签视图、各引擎一键跳转控制台、点击「应用」不关窗与未保存改动关窗确认。",
+        "Opens InkTrans's tabbed settings window with Apply-without-closing, unsaved-changes guard, and inline API console links."
+      ),
+      action: async () => {
+        try {
+          await actions.openSettingsCenter?.();
+        } catch (err) {
+          notify4(String(err?.message || err), "error");
+        }
+      }
+    },
+    {
       key: "supportAuthor",
       label: L3("set.supportAuthor", "支持墨译 (InkTrans)", "Support InkTrans"),
       type: "button",
@@ -13465,10 +14277,51 @@ __export(runtime_exports, {
 });
 var CACHE_STORAGE_KEY = "translation_cache";
 var HISTORY_STORAGE_KEY = "translation_history";
+var USAGE_STATS_STORAGE_KEY = "usage_stats";
+var ONBOARDING_STORAGE_KEY = "onboarding_seen";
+var SPONSOR_FIRST_COUNT = 35;
+var SPONSOR_FIRST_DAYS = 3;
+var SPONSOR_SNOOZE_DAYS = 30;
+var SPONSOR_SNOOZE_EXTRA_COUNT = 60;
+var SPONSOR_MAX_LIFETIME_PROMPTS = 2;
 var MAX_QUEUE_LENGTH = 100;
 var QUEUE_TRIM_COUNT = 33;
 var STREAM_THROTTLE_MS = 60;
 var PERSIST_DEBOUNCE_MS = 450;
+function getLocalDayKey(ts = Date.now()) {
+  const d = new Date(ts);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+function createDefaultUsageStats(now = Date.now()) {
+  return {
+    firstUseAt: 0,
+    activeDays: [],
+    translationCount: 0,
+    promptShownCount: 0,
+    snoozeUntil: 0,
+    nextPromptCount: SPONSOR_FIRST_COUNT,
+    dismissedForever: false,
+    lastUpdatedAt: now
+  };
+}
+function normalizeUsageStats(raw) {
+  const base = createDefaultUsageStats(0);
+  if (!raw || typeof raw !== "object") return base;
+  const days = Array.isArray(raw.activeDays) ? [...new Set(raw.activeDays.map((d) => String(d || "").trim()).filter(Boolean))].slice(-60) : [];
+  return {
+    firstUseAt: Number.isFinite(Number(raw.firstUseAt)) && Number(raw.firstUseAt) > 0 ? Number(raw.firstUseAt) : 0,
+    activeDays: days,
+    translationCount: Math.max(0, Math.floor(Number(raw.translationCount) || 0)),
+    promptShownCount: Math.max(0, Math.floor(Number(raw.promptShownCount) || 0)),
+    snoozeUntil: Math.max(0, Number(raw.snoozeUntil) || 0),
+    nextPromptCount: Math.max(SPONSOR_FIRST_COUNT, Math.floor(Number(raw.nextPromptCount) || SPONSOR_FIRST_COUNT)),
+    dismissedForever: Boolean(raw.dismissedForever),
+    lastUpdatedAt: Number(raw.lastUpdatedAt) || 0
+  };
+}
 function makeAbortError2(msg = "Translation cancelled") {
   const err = new Error(msg);
   err.name = "AbortError";
@@ -13820,6 +14673,141 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
       }
     } catch {
     }
+    try {
+      const savedUsage = await ctx.storage.get(USAGE_STATS_STORAGE_KEY);
+      if (savedUsage && typeof savedUsage === "object") {
+        usageStats = normalizeUsageStats(savedUsage);
+      }
+    } catch {
+    }
+    try {
+      const sup = await ctx.storage.get("supporter");
+      if (sup === true) supporterFlag = true;
+    } catch {
+    }
+    try {
+      const seen = await ctx.storage.get(ONBOARDING_STORAGE_KEY);
+      onboardingSeen = Boolean(seen);
+    } catch {
+    }
+  };
+  let usageStats = createDefaultUsageStats(0);
+  let supporterFlag = false;
+  let onboardingSeen = false;
+  let sponsorNudgedThisSession = false;
+  let usagePersistTimer = null;
+  const persistUsageNow = async () => {
+    cancelTimer(usagePersistTimer);
+    usagePersistTimer = null;
+    if (!ctx?.storage?.set) return;
+    try {
+      await ctx.storage.set(USAGE_STATS_STORAGE_KEY, usageStats);
+    } catch {
+    }
+  };
+  const schedulePersistUsage = () => {
+    if (disposed || !ctx?.storage?.set) return;
+    cancelTimer(usagePersistTimer);
+    usagePersistTimer = scheduleTimer(() => {
+      usagePersistTimer = null;
+      void persistUsageNow();
+    }, PERSIST_DEBOUNCE_MS);
+  };
+  const setSupporterFlag = async (val = true) => {
+    supporterFlag = Boolean(val);
+    if (supporterFlag) {
+      usageStats.dismissedForever = true;
+      schedulePersistUsage();
+    }
+    try {
+      await ctx?.storage?.set?.("supporter", supporterFlag);
+    } catch {
+    }
+  };
+  const isOnboardingSeen = () => onboardingSeen;
+  const markOnboardingSeen = async () => {
+    onboardingSeen = true;
+    try {
+      await ctx?.storage?.set?.(ONBOARDING_STORAGE_KEY, true);
+    } catch {
+    }
+  };
+  const getUsageStats = () => ({
+    ...usageStats,
+    activeDays: [...usageStats.activeDays],
+    supporter: supporterFlag
+  });
+  const checkSponsorPromptEligibility = (now = Date.now()) => {
+    if (supporterFlag) return { eligible: false, reason: "supporter" };
+    if (settings.sponsorReminder === false) return { eligible: false, reason: "disabled" };
+    if (usageStats.dismissedForever) return { eligible: false, reason: "dismissed" };
+    if (usageStats.promptShownCount >= SPONSOR_MAX_LIFETIME_PROMPTS) {
+      return { eligible: false, reason: "max_shown" };
+    }
+    if (usageStats.snoozeUntil && now < usageStats.snoozeUntil) {
+      return { eligible: false, reason: "snoozed" };
+    }
+    if (usageStats.translationCount < usageStats.nextPromptCount) {
+      return { eligible: false, reason: "count_below_threshold" };
+    }
+    const elapsedDays = usageStats.firstUseAt > 0 ? (now - usageStats.firstUseAt) / 864e5 : 0;
+    const activeDayCount = usageStats.activeDays.length;
+    if (activeDayCount < SPONSOR_FIRST_DAYS && elapsedDays < SPONSOR_FIRST_DAYS) {
+      return { eligible: false, reason: "days_below_threshold" };
+    }
+    return {
+      eligible: true,
+      translationCount: usageStats.translationCount,
+      activeDays: Math.max(activeDayCount, Math.floor(elapsedDays))
+    };
+  };
+  const markSponsorPromptAction = async (action, now = Date.now()) => {
+    if (action === "shown") {
+      sponsorNudgedThisSession = true;
+      usageStats.promptShownCount = Math.min(SPONSOR_MAX_LIFETIME_PROMPTS, usageStats.promptShownCount + 1);
+      usageStats.snoozeUntil = Math.max(usageStats.snoozeUntil, now + SPONSOR_SNOOZE_DAYS * 864e5);
+      usageStats.nextPromptCount = Math.max(
+        usageStats.nextPromptCount,
+        usageStats.translationCount + SPONSOR_SNOOZE_EXTRA_COUNT
+      );
+    } else if (action === "snooze") {
+      sponsorNudgedThisSession = true;
+      usageStats.snoozeUntil = now + SPONSOR_SNOOZE_DAYS * 864e5;
+      usageStats.nextPromptCount = usageStats.translationCount + SPONSOR_SNOOZE_EXTRA_COUNT;
+    } else if (action === "dismiss") {
+      sponsorNudgedThisSession = true;
+      usageStats.dismissedForever = true;
+    } else if (action === "support") {
+      sponsorNudgedThisSession = true;
+      usageStats.dismissedForever = true;
+    }
+    usageStats.lastUpdatedAt = now;
+    await persistUsageNow();
+  };
+  const recordCompletedTranslation = (now = Date.now()) => {
+    if (!usageStats.firstUseAt) {
+      usageStats.firstUseAt = now;
+    }
+    usageStats.translationCount += 1;
+    const dayKey = getLocalDayKey(now);
+    if (!usageStats.activeDays.includes(dayKey)) {
+      usageStats.activeDays.push(dayKey);
+      if (usageStats.activeDays.length > 60) {
+        usageStats.activeDays = usageStats.activeDays.slice(-60);
+      }
+    }
+    usageStats.lastUpdatedAt = now;
+    schedulePersistUsage();
+    if (!sponsorNudgedThisSession) {
+      const check = checkSponsorPromptEligibility(now);
+      if (check.eligible) {
+        sponsorNudgedThisSession = true;
+        emit("sponsor:nudge", {
+          translationCount: check.translationCount,
+          activeDays: check.activeDays
+        });
+      }
+    }
   };
   const recordHistory = (task) => {
     if (!task || !task.raw || !task.result || settings.historySize <= 0) return;
@@ -13955,9 +14943,20 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     const opts = typeof optsOrText === "string" ? { ...legacyOpts || {}, text: optsOrText } : optsOrText || {};
     const cfg = opts.overrideSettings ? normalizeSettings({ ...settings, ...opts.overrideSettings }, ctx) : settings;
     const isBatch = Array.isArray(opts.texts) && opts.texts.length > 0;
+    const sourceKind = String(opts.sourceKind || "markdown").toLowerCase();
     const rawNormalized = normalizeText(opts.text ?? "", { splitChar: cfg.splitChar });
     const shouldMergeBreaks = !isBatch && (opts.mergeLineBreaks !== void 0 ? Boolean(opts.mergeLineBreaks) : Boolean(cfg.mergeLineBreaks));
-    const raw = shouldMergeBreaks && typeof mergePdfLineBreaks === "function" ? mergePdfLineBreaks(rawNormalized) : rawNormalized;
+    const usePdfAdapter = cfg.enablePdfAdapter !== false;
+    let raw = rawNormalized;
+    if (!isBatch) {
+      if (sourceKind === "pdf" && usePdfAdapter && typeof optimizePdfText === "function") {
+        raw = optimizePdfText(rawNormalized);
+      } else if (sourceKind === "txt" && usePdfAdapter && shouldMergeBreaks && typeof optimizePlainText === "function") {
+        raw = optimizePlainText(rawNormalized);
+      } else if (shouldMergeBreaks && typeof mergePdfLineBreaks === "function") {
+        raw = mergePdfLineBreaks(rawNormalized);
+      }
+    }
     const rawTexts = isBatch ? opts.texts.map((item) => normalizeText(item ?? "", { splitChar: cfg.splitChar })) : null;
     const from = opts.from ? normalizeLangCode(opts.from) : normalizeLangCode(cfg.sourceLanguage || "auto");
     const rawTo = opts.to ? normalizeLangCode(opts.to) : normalizeLangCode(cfg.targetLanguage || "zh-Hans");
@@ -14050,7 +15049,8 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
         });
       }
     }
-    const useProtect = opts.protectMarkdown !== void 0 ? Boolean(opts.protectMarkdown) : Boolean(cfg.protectMarkdown);
+    const defaultProtectForSource = sourceKind === "pdf" || sourceKind === "txt" ? false : Boolean(cfg.protectMarkdown);
+    const useProtect = opts.protectMarkdown !== void 0 ? Boolean(opts.protectMarkdown) : defaultProtectForSource;
     const env = createServiceEnv(cfg);
     const errors = [];
     let skippedUnconfiguredCount = 0;
@@ -14468,6 +15468,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
         from: opts.from ?? task.from,
         to: opts.to ?? task.to,
         service: serviceId,
+        sourceKind: task.sourceKind,
         auto: false,
         allowDict: opts.allowDict ?? false,
         allowFallback: false,
@@ -14708,6 +15709,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           to: task.to,
           service: task.requestedService,
           dictService: task.dictService,
+          sourceKind: task.sourceKind,
           auto: task.auto,
           allowDict: task.allowDict,
           noCache,
@@ -14736,6 +15738,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
       }
       if (task.status === "done" && task.result) {
         recordHistory(task);
+        recordCompletedTranslation();
         if (task.dict) {
           maybeAutoPlayDict(task);
         }
@@ -14766,7 +15769,13 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
   const startTask = async (optsOrText, legacyOpts) => {
     const o = typeof optsOrText === "string" ? { ...legacyOpts || {}, text: optsOrText } : optsOrText || {};
     const originalRaw = String(o.text ?? "");
-    const raw = normalizeText(originalRaw, { splitChar: settings.splitChar });
+    const sourceKind = String(o.sourceKind || "markdown").toLowerCase();
+    let raw = normalizeText(originalRaw, { splitChar: settings.splitChar });
+    if (sourceKind === "pdf" && settings.enablePdfAdapter !== false && typeof optimizePdfText === "function") {
+      raw = optimizePdfText(raw);
+    } else if (sourceKind === "txt" && settings.enablePdfAdapter !== false && settings.mergeLineBreaks !== false && typeof optimizePlainText === "function") {
+      raw = optimizePlainText(raw);
+    }
     if (!raw) return null;
     const isAutoTrigger = Boolean(o.auto);
     const useConcat = Boolean(o.concat || concatMode);
@@ -14835,6 +15844,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
         id: genId("t"),
         raw,
         originalRaw,
+        sourceKind,
         result: "",
         dict: null,
         pairs: null,
@@ -15085,6 +16095,7 @@ ${quoted}${trail}`);
     activeTimers.clear();
     cachePersistTimer = null;
     historyPersistTimer = null;
+    usagePersistTimer = null;
     listeners.clear();
     serviceCacheMap.clear();
     cache.clear();
@@ -15139,6 +16150,13 @@ ${quoted}${trail}`);
     playAudio,
     speakText,
     stopAudio,
+    getUsageStats,
+    recordCompletedTranslation,
+    checkSponsorPromptEligibility,
+    markSponsorPromptAction,
+    setSupporterFlag,
+    isOnboardingSeen,
+    markOnboardingSeen,
     dispose
   };
 }
@@ -16647,15 +17665,32 @@ var ICON_DEFS = {
     ["path", { d: "M15 3h6v6" }],
     ["path", { d: "M10 14 21 3" }],
     ["path", { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }]
+  ],
+  help: [
+    ["circle", { cx: "12", cy: "12", r: "10" }],
+    ["path", { d: "M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" }],
+    ["line", { x1: "12", x2: "12.01", y1: "17", y2: "17" }]
+  ],
+  eyeOff: [
+    ["path", { d: "M9.88 9.88a3 3 0 1 0 4.24 4.24" }],
+    ["path", { d: "M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" }],
+    ["path", { d: "M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" }],
+    ["line", { x1: "2", x2: "22", y1: "2", y2: "22" }]
+  ],
+  chevronUp: [
+    ["path", { d: "m18 15-6-6-6 6" }]
   ]
 };
 var ICON_ALIASES = {
   "chevron-down": "chevronDown",
   "chevron-right": "chevronRight",
+  "chevron-up": "chevronUp",
   "file-text": "fileText",
   "more-horizontal": "more",
   ellipsis: "more",
   "external-link": "external",
+  "help-circle": "help",
+  "eye-off": "eyeOff",
   x: "close"
 };
 function svgIcon(name, size = 14) {
@@ -16845,8 +17880,10 @@ function renderDictCard(dict, {
   lineHeight,
   rtl = false,
   showPlayBtn = true,
+  progressive = false,
   onPlayAudio,
-  onLookupWord
+  onLookupWord,
+  onAsyncLayout
 } = {}) {
   const d = dict && typeof dict === "object" ? dict : {};
   const isZh = detectIsZh(i18n);
@@ -16854,7 +17891,7 @@ function renderDictCard(dict, {
   if (fontSize) rootStyle.fontSize = `${Number(fontSize)}px`;
   if (lineHeight) rootStyle.lineHeight = String(lineHeight);
   const root = el("div", {
-    class: ["mzt-dict", rtl && "mzt-rtl"],
+    class: ["mzt-dict", rtl && "mzt-rtl", progressive && "is-progressive"],
     dir: rtl ? "rtl" : void 0,
     style: rootStyle,
     attrs: { "data-native-context-menu": "true" }
@@ -16927,21 +17964,54 @@ function renderDictCard(dict, {
     }
     root.appendChild(head);
   }
-  const meanings = Array.isArray(d.meanings) ? d.meanings : [];
+  const rawMeanings = Array.isArray(d.meanings) ? d.meanings : [];
   const meaningsWrap = el("div", { class: "mzt-dict-meanings" });
   const defJoiner = isZh ? "；" : "; ";
-  for (const m of meanings) {
+  const parsedMeanings = [];
+  for (const m of rawMeanings) {
     if (!m) continue;
     const rawDefs = Array.isArray(m.defs) ? m.defs : Array.isArray(m.definitions) ? m.definitions.map((item) => typeof item === "string" ? item : item?.text || item?.definition || "") : typeof m.defs === "string" ? [m.defs] : [];
     const defs = rawDefs.map((s) => String(s || "").trim()).filter(Boolean);
     if (defs.length === 0) continue;
-    const posStr = String(m.pos || m.partOfSpeech || "").trim();
+    parsedMeanings.push({
+      pos: String(m.pos || m.partOfSpeech || "").trim(),
+      defs
+    });
+  }
+  const CORE_MEANING_LIMIT = 3;
+  const extraMeaningRows = [];
+  parsedMeanings.forEach((item, idx) => {
     const row = el("div", { class: "mzt-dict-meaning" });
-    if (posStr) {
-      row.appendChild(el("span", { class: "mzt-pos", text: posStr }));
+    if (item.pos) {
+      row.appendChild(el("span", { class: "mzt-pos", text: item.pos }));
     }
-    row.appendChild(el("span", { class: "mzt-dict-defs", text: defs.join(defJoiner) }));
+    row.appendChild(el("span", { class: "mzt-dict-defs", text: item.defs.join(defJoiner) }));
+    if (progressive && idx >= CORE_MEANING_LIMIT) {
+      row.hidden = true;
+      row.classList.add("is-extra-meaning");
+      extraMeaningRows.push(row);
+    }
     meaningsWrap.appendChild(row);
+  });
+  if (extraMeaningRows.length > 0) {
+    let meaningsExpanded = false;
+    const moreMeaningsBtn = el("button", {
+      type: "button",
+      class: "mzt-dict-inline-more",
+      text: isZh ? `+${extraMeaningRows.length} 条更多释义 ▾` : `+${extraMeaningRows.length} more meanings ▾`,
+      on: {
+        click: (e) => {
+          e.stopPropagation();
+          meaningsExpanded = !meaningsExpanded;
+          for (const r of extraMeaningRows) r.hidden = !meaningsExpanded;
+          moreMeaningsBtn.textContent = meaningsExpanded ? isZh ? "收起更多释义 ▴" : "Show fewer meanings ▴" : isZh ? `+${extraMeaningRows.length} 条更多释义 ▾` : `+${extraMeaningRows.length} more meanings ▾`;
+          root.classList.toggle("is-expanded", meaningsExpanded || hasAnyOpenDetail());
+          onAsyncLayout?.();
+        },
+        dblclick: (e) => e.stopPropagation()
+      }
+    });
+    meaningsWrap.appendChild(moreMeaningsBtn);
   }
   if (meaningsWrap.childNodes.length === 0 && typeof d.summaryText === "string" && d.summaryText.trim()) {
     meaningsWrap.appendChild(
@@ -16955,8 +18025,42 @@ function renderDictCard(dict, {
   if (meaningsWrap.childNodes.length > 0) {
     root.appendChild(meaningsWrap);
   }
+  const detailPanels = [];
+  const hasAnyOpenDetail = () => detailPanels.some((p) => !p.panel.hidden);
+  const appendListWithLayer3 = (container, items, renderItem) => {
+    const LIMIT = 3;
+    const hiddenNodes = [];
+    items.forEach((item, idx) => {
+      const node = renderItem(item, idx);
+      if (progressive && idx >= LIMIT) {
+        node.hidden = true;
+        hiddenNodes.push(node);
+      }
+      container.appendChild(node);
+    });
+    if (hiddenNodes.length > 0) {
+      let allShown = false;
+      const moreBtn = el("button", {
+        type: "button",
+        class: "mzt-dict-inline-more",
+        text: isZh ? `展开其余 ${hiddenNodes.length} 条 ▾` : `Show ${hiddenNodes.length} more ▾`,
+        on: {
+          click: (e) => {
+            e.stopPropagation();
+            allShown = !allShown;
+            for (const n of hiddenNodes) n.hidden = !allShown;
+            moreBtn.textContent = allShown ? isZh ? "收起部分 ▴" : "Show fewer ▴" : isZh ? `展开其余 ${hiddenNodes.length} 条 ▾` : `Show ${hiddenNodes.length} more ▾`;
+            onAsyncLayout?.();
+          },
+          dblclick: (e) => e.stopPropagation()
+        }
+      });
+      container.appendChild(moreBtn);
+    }
+  };
   const forms = Array.isArray(d.forms) ? d.forms.filter((f) => f && String(f.value || "").trim()) : [];
   if (forms.length > 0) {
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "forms" } });
     const formsWrap = el("div", { class: "mzt-dict-forms" });
     for (const f of forms) {
       const fEl = el("span", { class: "mzt-dict-form" });
@@ -16965,11 +18069,18 @@ function renderDictCard(dict, {
       fEl.appendChild(el("strong", { text: String(f.value).trim() }));
       formsWrap.appendChild(fEl);
     }
-    root.appendChild(formsWrap);
+    panel.appendChild(formsWrap);
+    detailPanels.push({
+      key: "forms",
+      label: isZh ? "词形" : "Forms",
+      count: forms.length,
+      panel
+    });
   }
   const synonyms = Array.isArray(d.synonyms) ? d.synonyms.map((s) => String(s || "").trim()).filter(Boolean) : [];
   if (synonyms.length > 0) {
-    root.appendChild(
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "synonyms" } });
+    panel.appendChild(
       el("div", {
         class: "mzt-dict-section-title",
         text: L(i18n, "dict.synonyms", "同义词", "Synonyms")
@@ -16997,47 +18108,139 @@ function renderDictCard(dict, {
         synWrap.appendChild(el("span", { class: "mzt-synonym-tag", text: syn }));
       }
     }
-    root.appendChild(synWrap);
+    panel.appendChild(synWrap);
+    detailPanels.push({
+      key: "synonyms",
+      label: L(i18n, "dict.synonyms", "同义词", "Synonyms"),
+      count: synonyms.length,
+      panel
+    });
   }
   const phrases = Array.isArray(d.phrases) ? d.phrases.filter((ph) => ph && String(ph.phrase || "").trim()) : [];
   if (phrases.length > 0) {
-    root.appendChild(
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "phrases" } });
+    panel.appendChild(
       el("div", {
         class: "mzt-dict-section-title",
         text: L(i18n, "dict.phrases", "常见短语", "Common Phrases")
       })
     );
     const phraseWrap = el("div", { class: "mzt-dict-phrases" });
-    for (const ph of phrases) {
+    appendListWithLayer3(phraseWrap, phrases, (ph) => {
       const row = el("div", { class: "mzt-phrase" });
       row.appendChild(el("span", { class: "mzt-phrase-key", text: String(ph.phrase).trim() }));
       const mean = String(ph.meaning || "").trim();
       if (mean) {
         row.appendChild(el("span", { class: "mzt-phrase-val", text: mean }));
       }
-      phraseWrap.appendChild(row);
-    }
-    root.appendChild(phraseWrap);
+      return row;
+    });
+    panel.appendChild(phraseWrap);
+    detailPanels.push({
+      key: "phrases",
+      label: isZh ? "短语" : "Phrases",
+      count: phrases.length,
+      panel
+    });
   }
   const examples = Array.isArray(d.examples) ? d.examples.filter((ex) => ex && String(ex.src || "").trim()) : [];
   if (examples.length > 0) {
-    root.appendChild(
+    const panel = el("div", { class: "mzt-dict-detail-section", dataset: { section: "examples" } });
+    panel.appendChild(
       el("div", {
         class: "mzt-dict-section-title",
         text: L(i18n, "dict.examples", "双语例句", "Examples")
       })
     );
     const exWrap = el("div", { class: "mzt-dict-examples" });
-    for (const ex of examples) {
+    appendListWithLayer3(exWrap, examples, (ex) => {
       const item = el("div", { class: "mzt-example" });
       item.appendChild(el("div", { class: "mzt-example-src", text: String(ex.src).trim() }));
       const dst = String(ex.dst || "").trim();
       if (dst) {
         item.appendChild(el("div", { class: "mzt-example-dst", text: dst }));
       }
-      exWrap.appendChild(item);
+      return item;
+    });
+    panel.appendChild(exWrap);
+    detailPanels.push({
+      key: "examples",
+      label: isZh ? "例句" : "Examples",
+      count: examples.length,
+      panel
+    });
+  }
+  if (detailPanels.length > 0) {
+    if (progressive) {
+      root.classList.add("is-compact");
+      const bar = el("div", { class: "mzt-dict-disclosure-bar" });
+      const pillButtons = [];
+      let expandAllBtn = null;
+      const syncDisclosureState = () => {
+        const openCount = detailPanels.filter((p) => !p.panel.hidden).length;
+        const allOpen = openCount === detailPanels.length;
+        root.classList.toggle("is-expanded", openCount > 0);
+        root.classList.toggle("is-compact", openCount === 0);
+        if (expandAllBtn) {
+          expandAllBtn.textContent = allOpen ? isZh ? "收起 ▴" : "Collapse ▴" : isZh ? "全部展开 ▾" : "Expand all ▾";
+          expandAllBtn.classList.toggle("is-active", allOpen);
+        }
+      };
+      for (const item of detailPanels) {
+        item.panel.hidden = true;
+        const pill = el("button", {
+          type: "button",
+          class: "mzt-dict-pill",
+          dataset: { section: item.key },
+          aria: { expanded: "false" },
+          text: `${item.label} ${item.count}`,
+          on: {
+            click: (e) => {
+              e.stopPropagation();
+              const nextOpen = item.panel.hidden;
+              item.panel.hidden = !nextOpen;
+              pill.classList.toggle("is-active", nextOpen);
+              pill.setAttribute("aria-expanded", String(nextOpen));
+              syncDisclosureState();
+              onAsyncLayout?.();
+            },
+            dblclick: (e) => e.stopPropagation()
+          }
+        });
+        pillButtons.push({ item, pill });
+        bar.appendChild(pill);
+      }
+      if (detailPanels.length >= 2) {
+        expandAllBtn = el("button", {
+          type: "button",
+          class: "mzt-dict-pill mzt-dict-pill-all",
+          text: isZh ? "全部展开 ▾" : "Expand all ▾",
+          on: {
+            click: (e) => {
+              e.stopPropagation();
+              const shouldExpandAll = detailPanels.some((p) => p.panel.hidden);
+              for (const { item, pill } of pillButtons) {
+                item.panel.hidden = !shouldExpandAll;
+                pill.classList.toggle("is-active", shouldExpandAll);
+                pill.setAttribute("aria-expanded", String(shouldExpandAll));
+              }
+              syncDisclosureState();
+              onAsyncLayout?.();
+            },
+            dblclick: (e) => e.stopPropagation()
+          }
+        });
+        bar.appendChild(expandAllBtn);
+      }
+      root.appendChild(bar);
+      for (const item of detailPanels) {
+        root.appendChild(item.panel);
+      }
+    } else {
+      for (const item of detailPanels) {
+        root.appendChild(item.panel);
+      }
     }
-    root.appendChild(exWrap);
   }
   return root;
 }
@@ -17168,10 +18371,21 @@ function renderLoadingState(i18n = null, { partialText = "", rtl = false, fontSi
   wrap.appendChild(bar);
   return wrap;
 }
-function renderErrorState(errorMsg, { i18n = null, onRetry, onOpenSettings, onSwitchService } = {}) {
+function renderErrorState(errorMsg, {
+  i18n = null,
+  serviceId = "",
+  settings = null,
+  onRetry,
+  onOpenSettings,
+  onSwitchService,
+  onSwitchFree
+} = {}) {
+  const isZh = detectIsZh(i18n);
   const msg = String(
     errorMsg || L(i18n, "err.unknown", "翻译失败，请稍后重试", "Translation failed")
   );
+  const isAuthOrKeyIssue = /密钥|api\s*key|token|unconfigured|401|403|unauthorized|forbidden|secret|尚未配置/i.test(msg);
+  const consoleInfo = serviceId ? getServiceConsoleInfo(serviceId, settings) : null;
   const box = el("div", {
     class: "mzt-error mzt-error-box",
     role: "alert",
@@ -17184,8 +18398,57 @@ function renderErrorState(errorMsg, { i18n = null, onRetry, onOpenSettings, onSw
     el("span", { class: "mzt-grow", text: msg })
   );
   box.appendChild(msgRow);
-  if (onRetry || onSwitchService || onOpenSettings) {
+  if (isAuthOrKeyIssue) {
+    box.appendChild(
+      el("div", {
+        class: "mzt-error-hint",
+        text: isZh ? "提示：无需配置密钥也能使用内置免密引擎（如必应、火山网页、有道）；如需继续使用当前服务，请前往控制台申请并填写密钥。" : "Tip: Built-in free engines (Bing, Volcengine Web, Youdao) work with zero API key. Or open the provider console to configure a key."
+      })
+    );
+  }
+  if (onRetry || onSwitchService || onOpenSettings || onSwitchFree || isAuthOrKeyIssue && consoleInfo?.url) {
     const actionsRow = el("div", { class: "mzt-error-actions" });
+    if (isAuthOrKeyIssue && typeof onSwitchFree === "function") {
+      actionsRow.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-primary",
+            on: {
+              click: (e) => {
+                e.stopPropagation();
+                onSwitchFree();
+              },
+              dblclick: (e) => e.stopPropagation()
+            }
+          },
+          svgIcon("sparkle", 12),
+          el("span", { text: isZh ? "切回免密必应立即翻译" : "Use Free Bing Now" })
+        )
+      );
+    }
+    if (isAuthOrKeyIssue && consoleInfo?.url) {
+      actionsRow.appendChild(
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-ghost",
+            title: consoleInfo.url,
+            on: {
+              click: (e) => {
+                e.stopPropagation();
+                openExternalUrl(consoleInfo.url);
+              },
+              dblclick: (e) => e.stopPropagation()
+            }
+          },
+          svgIcon("external", 12),
+          el("span", { text: isZh ? "申请 / 控制台" : "API Console" })
+        )
+      );
+    }
     if (typeof onRetry === "function") {
       actionsRow.appendChild(
         el(
@@ -17262,6 +18525,8 @@ function renderTaskResultContent(task, opts = {}) {
     lineHeight,
     tableLayout = false,
     showPlayBtn = true,
+    progressiveDict = false,
+    settings = null,
     onPlayAudio,
     onLookupWord,
     onCopyPair,
@@ -17269,6 +18534,7 @@ function renderTaskResultContent(task, opts = {}) {
     onCancel,
     onOpenSettings,
     onSwitchService,
+    onSwitchFree,
     onTranslateNow,
     onAsyncLayout
   } = opts;
@@ -17426,9 +18692,12 @@ function renderTaskResultContent(task, opts = {}) {
   if (task.status === "error") {
     const errEl = renderErrorState(task.error, {
       i18n,
+      serviceId: task.requestedService || task.service || "",
+      settings,
       onRetry,
       onOpenSettings,
-      onSwitchService
+      onSwitchService,
+      onSwitchFree
     });
     if (isSentencePairsTask(task)) {
       const wrap = el("div", {
@@ -17457,8 +18726,10 @@ function renderTaskResultContent(task, opts = {}) {
       lineHeight,
       rtl,
       showPlayBtn,
+      progressive: Boolean(progressiveDict),
       onPlayAudio,
-      onLookupWord
+      onLookupWord,
+      onAsyncLayout
     });
   }
   if (isSentencePairsTask(task)) {
@@ -17553,12 +18824,14 @@ async function copyText(ctx, text, i18n = null) {
     if (copied) {
       const compact = str.replace(/\s+/g, " ").trim();
       const preview = compact.length > 50 ? `${compact.slice(0, 50)}…` : compact;
-      ctx?.ui?.notice?.(
+      notifyPlugin(
+        ctx,
         L(i18n, "msg.copiedPreview", "已复制：{preview}", "Copied: {preview}", { preview }),
         { kind: "success", timeout: 2200 }
       );
     } else {
-      ctx?.ui?.notice?.(
+      notifyPlugin(
+        ctx,
         L(i18n, "err.copyFailed", "复制失败，请手动选中复制", "Copy failed, please copy manually"),
         { kind: "error", timeout: 3500 }
       );
@@ -17756,7 +19029,7 @@ function estimateVisualTextUnits(text) {
   }
   return Math.round(units);
 }
-function computeAdaptiveMetrics(task, cfg, usableW, usableH) {
+function computeAdaptiveMetrics(task, cfg, usableW, usableH, { dictExpanded = false } = {}) {
   if (cfg?.hidePopupTextarea) {
     return {
       initialW: Math.min(usableW, 320),
@@ -17782,11 +19055,19 @@ function computeAdaptiveMetrics(task, cfg, usableW, usableH) {
     };
   }
   if (isDict) {
-    const dictRich = (task.dict?.examples?.length || 0) > 0 || (task.dict?.phrases?.length || 0) > 2 || (task.dict?.meanings?.length || 0) > 3;
+    const progressiveCompact = cfg?.dictProgressiveDisclosure !== false && !dictExpanded;
+    if (progressiveCompact) {
+      return {
+        initialW: clamp(316, MIN_POPUP_WIDTH, hardMaxW),
+        maxW: Math.min(hardMaxW, 368),
+        maxH: Math.min(hardMaxH, 260)
+      };
+    }
+    const dictRich = dictExpanded || (task.dict?.examples?.length || 0) > 0 || (task.dict?.phrases?.length || 0) > 2 || (task.dict?.meanings?.length || 0) > 3;
     return {
-      initialW: clamp(dictRich ? 410 : 368, MIN_POPUP_WIDTH, hardMaxW),
+      initialW: clamp(dictRich ? 416 : 368, MIN_POPUP_WIDTH, hardMaxW),
       maxW: Math.min(hardMaxW, 480),
-      maxH: Math.min(hardMaxH, 410)
+      maxH: Math.min(hardMaxH, 420)
     };
   }
   if (hasWideBlock || units > 420) {
@@ -17902,7 +19183,7 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
   const notifyError = (err) => {
     try {
       const msg = err?.message || String(err || L2(i18n, "err.unknown", "操作失败", "Action failed"));
-      ctx?.ui?.notice?.(msg, { kind: "error", timeout: 4500 });
+      notifyPlugin(ctx, msg, { kind: "error", timeout: 4500 });
     } catch {
     }
   };
@@ -18303,6 +19584,11 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
     label: L2(i18n, "menu.translateCurrentDoc", "翻译当前整篇文档", "Translate current document"),
     onClick: () => handleOpenDocTranslate()
   });
+  const moreHelpItem = createMoreMenuItem({
+    icon: "help",
+    label: L2(i18n, "menu.helpGuide", "使用帮助与新手指南", "Help & Quick Start"),
+    onClick: () => handleOpenHelp()
+  });
   const moreSupportItem = createMoreMenuItem({
     icon: "coffee",
     label: L2(i18n, "menu.supportSponsor", "支持与赞助 ☕", "Support & Sponsor ☕"),
@@ -18328,6 +19614,7 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
     moreManageKeysItem,
     moreDocTranslateItem,
     el("div", { class: "mzt-popup-more-sep", role: "separator" }),
+    moreHelpItem,
     moreSupportItem
   );
   const resizeHandleEl = el("div", {
@@ -18726,6 +20013,13 @@ ${res}`, i18n);
       Promise.resolve(fn()).catch(notifyError);
     }
   }
+  function handleOpenHelp() {
+    closeMoreMenu();
+    const fn = typeof actions.onOpenHelp === "function" ? actions.onOpenHelp : typeof actions.openHelp === "function" ? actions.openHelp : null;
+    if (fn) {
+      Promise.resolve(fn()).catch(notifyError);
+    }
+  }
   function handleOpenSupport() {
     const fn = typeof actions.onOpenSupport === "function" ? actions.onOpenSupport : typeof actions.openSupport === "function" ? actions.openSupport : typeof actions.onOpenSponsor === "function" ? actions.onOpenSponsor : typeof actions.openSponsor === "function" ? actions.openSponsor : null;
     if (fn) {
@@ -18898,6 +20192,7 @@ ${res}`, i18n);
       fontSize,
       lineHeight,
       cfg.showPlayBtn ? "1" : "0",
+      cfg.dictProgressiveDisclosure !== false ? "1" : "0",
       detectIsZh2(i18n) ? "zh" : "en"
     ].join("");
     if (resultSig === lastResultSig) return;
@@ -18907,6 +20202,8 @@ ${res}`, i18n);
       fontSize,
       lineHeight,
       showPlayBtn: Boolean(cfg.showPlayBtn),
+      progressiveDict: cfg.dictProgressiveDisclosure !== false,
+      settings: cfg,
       onPlayAudio: (url) => playUrlAudio(url),
       onLookupWord: (word) => {
         if (!word || typeof rt?.startTask !== "function") return;
@@ -18928,6 +20225,16 @@ ${res}`, i18n);
       onCancel: () => rt?.cancelActiveTask?.(),
       onOpenSettings: () => handleOpenSettings(),
       onSwitchService: () => handleSwitchServiceGuide(),
+      onSwitchFree: async () => {
+        try {
+          await rt?.saveSettings?.({ translateService: "bing" });
+          if (currentTask?.raw && typeof rt?.retryTask === "function") {
+            await rt.retryTask(currentTask.id, { service: "bing", noCache: true, auto: false });
+          }
+        } catch (err) {
+          notifyError(err);
+        }
+      },
       onTranslateNow: () => handleManualTranslate(),
       onAsyncLayout: () => scheduleLayoutAdjust()
     });
@@ -19019,7 +20326,8 @@ ${res}`, i18n);
     popupEl.classList.remove("is-resized");
     popupEl.style.height = "";
     const { usableW, usableH } = getSafeViewportBounds();
-    const metrics = computeAdaptiveMetrics(currentTask, cfg, usableW, usableH);
+    const dictExpanded = Boolean(resultSlotEl.querySelector(".mzt-dict.is-expanded"));
+    const metrics = computeAdaptiveMetrics(currentTask, cfg, usableW, usableH, { dictExpanded });
     currentTierMaxH = metrics.maxH;
     let w = clamp(metrics.initialW, MIN_POPUP_WIDTH, metrics.maxW);
     popupEl.style.width = `${Math.round(w)}px`;
@@ -19266,7 +20574,7 @@ ${res}`, i18n);
     if (!target || typeof target.closest !== "function") return false;
     return Boolean(
       target.closest(
-        ".mzt-popup, .mzt-dialog-card, .mzt-dialog-layer, .modal, .modal-backdrop, .palette-backdrop"
+        ".mzt-popup, .mzt-trigger-btn, .mzt-trigger-layer, .mzt-dialog-card, .mzt-dialog-layer, .mzt-toast-layer, .mzt-sponsor-nudge, .modal, .modal-backdrop, .palette-backdrop"
       )
     );
   }
@@ -19496,6 +20804,107 @@ ${res}`, i18n);
       updateFooterButtons(currentTask);
     }
   }
+  let triggerLayerEl = null;
+  let triggerHoverTimer = null;
+  let triggerActivateFn = null;
+  function hideTriggerIcon() {
+    if (triggerHoverTimer !== null) {
+      clearTimeout(triggerHoverTimer);
+      triggerHoverTimer = null;
+    }
+    triggerActivateFn = null;
+    if (triggerLayerEl) {
+      try {
+        triggerLayerEl.remove();
+      } catch {
+      }
+      triggerLayerEl = null;
+    }
+  }
+  function isTriggerIconVisible() {
+    return Boolean(triggerLayerEl && triggerLayerEl.isConnected && !disposed);
+  }
+  function showTriggerIcon({ anchorRect, onActivate, behavior = "hover" } = {}) {
+    if (disposed || typeof document === "undefined" || !document.body) return false;
+    if (!anchorRect || typeof onActivate !== "function") return false;
+    hideTriggerIcon();
+    triggerActivateFn = onActivate;
+    const { vw, vh, safeLeft, safeRight, safeTop, safeBottom } = getSafeViewportBounds();
+    const badgeSize = 26;
+    const rawRight = Number.isFinite(Number(anchorRect.right)) ? Number(anchorRect.right) : Number(anchorRect.left || 0);
+    const rawLeft = Number.isFinite(Number(anchorRect.left)) ? Number(anchorRect.left) : rawRight;
+    const rawTop = Number.isFinite(Number(anchorRect.top)) ? Number(anchorRect.top) : 0;
+    const rawBottom = Number.isFinite(Number(anchorRect.bottom)) ? Number(anchorRect.bottom) : rawTop + 18;
+    let left = rawRight - 2;
+    if (left + badgeSize > vw - safeRight) {
+      left = rawLeft - badgeSize + 2;
+    }
+    left = clamp(left, safeLeft, Math.max(safeLeft, vw - safeRight - badgeSize));
+    let top = rawTop - badgeSize - 4;
+    if (top < safeTop) {
+      top = rawBottom + 5;
+    }
+    top = clamp(top, safeTop, Math.max(safeTop, vh - safeBottom - badgeSize));
+    const layer = el("div", {
+      class: "mzt-trigger-layer",
+      dataset: { plugin: "morz-translate" },
+      style: { zIndex: String(TRIGGER_BADGE_Z_INDEX) }
+    });
+    const isHoverMode = behavior !== "click";
+    const tipText = isHoverMode ? L2(i18n, "trigger.hoverTip", "悬停或点击翻译选中内容", "Hover or click to translate selection") : L2(i18n, "trigger.clickTip", "点击翻译选中内容", "Click to translate selection");
+    const fireActivate = () => {
+      const fn = triggerActivateFn;
+      hideTriggerIcon();
+      if (typeof fn === "function") {
+        fn();
+      }
+    };
+    const btn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-trigger-btn",
+        title: tipText,
+        aria: { label: tipText },
+        style: {
+          left: `${Math.round(left)}px`,
+          top: `${Math.round(top)}px`
+        },
+        on: {
+          mousedown: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          },
+          click: (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            fireActivate();
+          },
+          mouseenter: () => {
+            if (!isHoverMode) return;
+            btn.classList.add("is-dwelling");
+            if (triggerHoverTimer !== null) clearTimeout(triggerHoverTimer);
+            triggerHoverTimer = setTimeout(() => {
+              triggerHoverTimer = null;
+              fireActivate();
+            }, 160);
+          },
+          mouseleave: () => {
+            btn.classList.remove("is-dwelling");
+            if (triggerHoverTimer !== null) {
+              clearTimeout(triggerHoverTimer);
+              triggerHoverTimer = null;
+            }
+          }
+        }
+      },
+      svgIcon("languages", 14)
+    );
+    layer.appendChild(btn);
+    document.body.appendChild(layer);
+    triggerLayerEl = layer;
+    return true;
+  }
   function getElement() {
     return popupEl;
   }
@@ -19508,6 +20917,7 @@ ${res}`, i18n);
     rawExpanded = false;
     moreMenuOpen = false;
     lastInsideInteractionTs = 0;
+    hideTriggerIcon();
     stopActiveDrag();
     stopActiveResize();
     if (copyFeedbackTimer !== null) {
@@ -19557,6 +20967,9 @@ ${res}`, i18n);
     update,
     hide,
     hideIfUnpinned,
+    showTriggerIcon,
+    hideTriggerIcon,
+    isTriggerIconVisible,
     isVisible,
     isPinned,
     isInteracting,
@@ -19644,13 +21057,10 @@ function makeI18nHelper(i18n, ctx) {
   return { isZh, L: L3 };
 }
 function notify(ctx, msg, kind = "info", timeout) {
-  try {
-    ctx?.ui?.notice?.(String(msg || ""), {
-      kind,
-      timeout: timeout ?? (kind === "error" ? 5e3 : 3e3)
-    });
-  } catch {
-  }
+  notifyPlugin(ctx, String(msg || ""), {
+    kind,
+    timeout: timeout ?? (kind === "error" ? 5e3 : 3e3)
+  });
 }
 function getServiceLabel(services, serviceId, settings, i18n) {
   if (!serviceId) return "";
@@ -19814,6 +21224,24 @@ function createPanelController({ ctx, rt, services, i18n, actions = {} } = {}) {
       dragCleanups.clear();
     };
     const root = el("div", { class: "mzt-panel" });
+    const helpBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-icon-btn mzt-help-btn",
+        title: L3("btn.openHelpTip", "使用帮助与新手指南", "User Guide & Help"),
+        aria: { label: L3("btn.openHelp", "使用帮助", "Help") },
+        on: {
+          click: () => {
+            const fn = actions.onOpenHelp || actions.openHelp;
+            if (typeof fn === "function") {
+              void Promise.resolve(fn()).catch((err) => notify(ctx, err?.message || String(err), "error"));
+            }
+          }
+        }
+      },
+      svgIcon("help", 14)
+    );
     const settingsBtn = el(
       "button",
       {
@@ -19857,6 +21285,12 @@ function createPanelController({ ctx, rt, services, i18n, actions = {} } = {}) {
         text: "InkTrans"
       }) : null
     );
+    const brandActions = el(
+      "div",
+      { class: "mzt-row", style: { gap: "2px", flexShrink: "0" } },
+      helpBtn,
+      settingsBtn
+    );
     const brandHeader = el(
       "div",
       {
@@ -19871,7 +21305,7 @@ function createPanelController({ ctx, rt, services, i18n, actions = {} } = {}) {
         }
       },
       brandIdEl,
-      settingsBtn
+      brandActions
     );
     const toolbar = el("div", { class: "mzt-panel-toolbar" });
     const svcSelect = el("select", {
@@ -20964,6 +22398,8 @@ ${editedText}
             lineHeight: cfg.lineHeight,
             tableLayout: false,
             showPlayBtn: cfg.showPlayBtn !== false,
+            progressiveDict: cfg.dictProgressiveDisclosure !== false,
+            settings: cfg,
             onPlayAudio: (url) => {
               void rt?.playAudio?.(url).catch(
                 (e) => notify(ctx, e?.message || String(e), "error")
@@ -20986,6 +22422,15 @@ ${editedText}
             onCancel: () => rt?.cancelActiveTask?.(),
             onOpenSettings: () => (actions.onOpenSettings || actions.openSettings)?.(),
             onSwitchService: () => actions.openServiceQuickPick?.(),
+            onSwitchFree: async () => {
+              await rt?.saveSettings?.({ translateService: "bing" });
+              state.viewedHistoryTask = null;
+              if (task?.id && task.origin !== "history") {
+                void rt?.retryTask?.(task.id, { service: "bing", noCache: true });
+              } else {
+                void triggerTranslate({ bySentence: Boolean(task?.bySentence), noCache: true });
+              }
+            },
             onTranslateNow: () => {
               void triggerTranslate({ bySentence: Boolean(task?.bySentence), noCache: false });
             }
@@ -21191,13 +22636,10 @@ function makeI18nHelper2(i18n, ctx) {
   return { isZh, L: L3 };
 }
 function notify2(ctx, msg, kind = "info", timeout) {
-  try {
-    ctx?.ui?.notice?.(String(msg || ""), {
-      kind,
-      timeout: timeout ?? (kind === "error" ? 5e3 : 3e3)
-    });
-  } catch {
-  }
+  notifyPlugin(ctx, String(msg || ""), {
+    kind,
+    timeout: timeout ?? (kind === "error" ? 5e3 : 3e3)
+  });
 }
 function getServiceLabel2(services, serviceId, settings, i18n) {
   if (!serviceId) return "";
@@ -21393,6 +22835,18 @@ function createStandaloneController({ ctx, rt, services, i18n, actions = {} } = 
       { action: "clear" }
     );
     addSep();
+    addBtn(
+      "help",
+      L3("btn.openHelp", "使用帮助", "Help"),
+      L3("btn.openHelpTip", "使用帮助与新手指南", "User Guide & Help"),
+      () => {
+        const fn = actions.onOpenHelp || actions.openHelp;
+        if (typeof fn === "function") {
+          void Promise.resolve(fn()).catch((err) => notify2(ctx, err?.message || String(err), "error"));
+        }
+      },
+      { requireInst: false, action: "help" }
+    );
     addBtn(
       "settings",
       L3("btn.openSettings", "插件设置", "Settings"),
@@ -21642,6 +23096,8 @@ function createStandaloneController({ ctx, rt, services, i18n, actions = {} } = 
           lineHeight: cfg.lineHeight,
           tableLayout: false,
           showPlayBtn: cfg.showPlayBtn !== false,
+          progressiveDict: cfg.dictProgressiveDisclosure !== false,
+          settings: cfg,
           onPlayAudio: (url) => {
             void rt?.playAudio?.(url).catch(
               (e) => notify2(ctx, e?.message || String(e), "error")
@@ -22446,6 +23902,953 @@ var KOFI_URL = "https://ko-fi.com/chaoqiezi";
 var REPO_URL = "https://github.com/ChaoQiezi/morz-inktrans";
 var FEEDBACK_EMAIL = "chaoqiezi.one@gmail.com";
 
+// src/ui/settings-dialog.js
+var SECRET_SET = new Set(SECRET_SERVICE_IDS);
+var LLM_PREFIXES = /* @__PURE__ */ new Set([
+  "chatgpt",
+  "azuregpt",
+  "claude",
+  "gemini",
+  "customgpt1",
+  "customgpt2",
+  "customgpt3"
+]);
+function cloneValues(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {})) {
+    out[k] = Array.isArray(v) ? [...v] : v;
+  }
+  return out;
+}
+function valuesEqual(a, b) {
+  if (a === b) return true;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+  return String(a ?? "") === String(b ?? "");
+}
+function computeDiff(initial, draft) {
+  const diff = {};
+  const keys = /* @__PURE__ */ new Set([...Object.keys(initial), ...Object.keys(draft)]);
+  for (const k of keys) {
+    if (!valuesEqual(initial[k], draft[k])) {
+      diff[k] = Array.isArray(draft[k]) ? [...draft[k]] : draft[k];
+    }
+  }
+  return diff;
+}
+function openInkTransSettingsDialog({
+  ctx,
+  rt,
+  i18n,
+  services,
+  createFloatingCard,
+  openConfirmDialog,
+  openKeyManager,
+  openCustomGptRenamer,
+  openHelpDialog,
+  openSupportDialog: openSupportDialog2,
+  openNativeSettings,
+  initialTab = "services"
+}) {
+  const isZh = () => {
+    try {
+      if (typeof i18n?.isZh === "function") return Boolean(i18n.isZh());
+      if (typeof i18n?.lang === "function") return String(i18n.lang()).toLowerCase().startsWith("zh");
+    } catch {
+    }
+    return true;
+  };
+  const T = (zh, en) => isZh() ? zh : en;
+  const initialSnapshotRef = {
+    value: cloneValues(normalizeSettings(rt?.settings || DEFAULT_SETTINGS, ctx))
+  };
+  const draft = cloneValues(initialSnapshotRef.value);
+  const getDiff = () => computeDiff(initialSnapshotRef.value, draft);
+  const isDirty = () => Object.keys(getDiff()).length > 0;
+  let dirtyBadgeEl = null;
+  let applyBtnEl = null;
+  let saveBtnEl = null;
+  let confirmOpen = false;
+  let saving = false;
+  const syncDirtyUi = () => {
+    const dirty = isDirty();
+    if (dirtyBadgeEl) {
+      dirtyBadgeEl.hidden = !dirty;
+    }
+    if (applyBtnEl) {
+      applyBtnEl.disabled = !dirty || saving;
+    }
+    if (saveBtnEl) {
+      saveBtnEl.disabled = saving;
+    }
+  };
+  const setDraft = (key, val) => {
+    draft[key] = val;
+    syncDirtyUi();
+  };
+  const persistDraft = async ({ closeAfter = false } = {}) => {
+    if (saving) return false;
+    const diff = getDiff();
+    if (Object.keys(diff).length === 0) {
+      if (closeAfter) dlg?.close(true);
+      return true;
+    }
+    saving = true;
+    syncDirtyUi();
+    try {
+      await rt.saveSettings(diff);
+      initialSnapshotRef.value = cloneValues(normalizeSettings({ ...rt.settings, ...draft }, ctx));
+      Object.assign(draft, cloneValues(initialSnapshotRef.value));
+      notifyPlugin(
+        ctx,
+        closeAfter ? T("设置已保存", "Settings saved") : T("已应用设置（窗口保持打开）", "Settings applied"),
+        { kind: "success", timeout: 2600 }
+      );
+      if (closeAfter) {
+        dlg?.close(true);
+      }
+      return true;
+    } catch (err) {
+      notifyPlugin(
+        ctx,
+        `${T("保存设置失败：", "Failed to save settings: ")}${err?.message || String(err)}`,
+        { kind: "error", timeout: 4500 }
+      );
+      return false;
+    } finally {
+      saving = false;
+      syncDirtyUi();
+    }
+  };
+  const dlg = createFloatingCard({
+    kind: "settings-center",
+    title: T("墨译 · 设置中心", "InkTrans Settings"),
+    iconName: "settings",
+    width: 680,
+    cardClass: "mzt-settings-card",
+    onBeforeClose: () => {
+      if (!isDirty()) return true;
+      if (confirmOpen) return false;
+      confirmOpen = true;
+      openConfirmDialog({
+        title: T("存在未保存的设置更改", "Unsaved Setting Changes"),
+        message: T(
+          "你修改了部分插件配置，直接关闭将会丢失这些更改。是否立即保存？",
+          "You have unsaved changes. Would you like to save them before closing?"
+        ),
+        saveText: T("保存并关闭", "Save & Close"),
+        discardText: T("放弃更改", "Discard"),
+        cancelText: T("继续编辑", "Keep Editing"),
+        onSave: async () => {
+          confirmOpen = false;
+          await persistDraft({ closeAfter: true });
+        },
+        onDiscard: () => {
+          confirmOpen = false;
+          dlg?.close(true);
+        },
+        onCancel: () => {
+          confirmOpen = false;
+        }
+      });
+      return false;
+    }
+  });
+  if (!dlg) return null;
+  const makeRow = ({ label, help, control, stacked = false, badgeNode = null }) => {
+    const labelBlock = el(
+      "div",
+      { class: "mzt-set-meta" },
+      el(
+        "div",
+        { class: "mzt-set-label-line" },
+        el("span", { class: "mzt-set-label", text: label }),
+        badgeNode
+      ),
+      help ? el("div", { class: "mzt-set-help", text: help }) : null
+    );
+    return el(
+      "div",
+      { class: ["mzt-set-row", stacked && "is-stacked"] },
+      labelBlock,
+      el("div", { class: "mzt-set-control" }, control)
+    );
+  };
+  const makeToggle = (key, label, help, onChangeExtra) => {
+    const input = el("input", {
+      type: "checkbox",
+      class: "mzt-switch-input",
+      checked: Boolean(draft[key]),
+      on: {
+        change: () => {
+          setDraft(key, Boolean(input.checked));
+          onChangeExtra?.(Boolean(input.checked));
+        }
+      }
+    });
+    const switchUi = el(
+      "label",
+      { class: "mzt-switch" },
+      input,
+      el("span", { class: "mzt-switch-track", aria: { hidden: "true" } })
+    );
+    return makeRow({ label, help, control: switchUi });
+  };
+  const makeSelect = (key, label, options, help, onChangeExtra) => {
+    const select = el("select", { class: "mzt-select mzt-set-input" });
+    for (const [val, text] of options) {
+      select.appendChild(el("option", { value: String(val), text: String(text) }));
+    }
+    select.value = String(draft[key] ?? "");
+    select.addEventListener("change", () => {
+      setDraft(key, select.value);
+      onChangeExtra?.(select.value);
+    });
+    return makeRow({ label, help, control: select });
+  };
+  const makeTextInput = (key, label, { placeholder = "", help = "", type = "text", min, max, isNumber = false } = {}) => {
+    const input = el("input", {
+      type: isNumber ? "number" : type,
+      class: "mzt-input mzt-set-input",
+      value: String(draft[key] ?? ""),
+      placeholder,
+      min,
+      max
+    });
+    input.addEventListener("input", () => {
+      if (isNumber) {
+        const n = Number(input.value);
+        setDraft(key, Number.isFinite(n) ? n : DEFAULT_SETTINGS[key]);
+      } else {
+        setDraft(key, input.value);
+      }
+    });
+    return makeRow({ label, help, control: input });
+  };
+  const makeTextarea = (key, label, { placeholder = "", help = "", rows = 3 } = {}) => {
+    const ta = el("textarea", {
+      class: "mzt-textarea mzt-set-input",
+      rows,
+      placeholder
+    });
+    ta.value = String(draft[key] ?? "");
+    ta.addEventListener("input", () => setDraft(key, ta.value));
+    return makeRow({ label, help, control: ta, stacked: true });
+  };
+  const makeSecretInput = (serviceId, label, placeholder, help) => {
+    const key = `${SECRET_KEY_PREFIX2}${serviceId}`;
+    const input = el("input", {
+      type: "password",
+      class: "mzt-input mzt-grow",
+      value: String(draft[key] ?? ""),
+      placeholder: placeholder || "API Key",
+      autocomplete: "off",
+      spellcheck: "false"
+    });
+    input.addEventListener("input", () => setDraft(key, input.value.trim()));
+    let revealed = false;
+    const eyeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-icon-btn",
+        title: T("显示 / 隐藏密钥", "Show / hide secret"),
+        on: {
+          click: () => {
+            revealed = !revealed;
+            input.type = revealed ? "text" : "password";
+            eyeBtn.replaceChildren(svgIcon(revealed ? "eyeOff" : "eye", 13));
+          }
+        }
+      },
+      svgIcon("eye", 13)
+    );
+    const wrap = el("div", { class: "mzt-row", style: { width: "100%", gap: "4px" } }, input, eyeBtn);
+    return makeRow({ label, help, control: wrap, stacked: true });
+  };
+  const makeCsvListInput = (key, label, placeholder, help) => {
+    const curArr = Array.isArray(draft[key]) ? draft[key] : [];
+    const input = el("input", {
+      type: "text",
+      class: "mzt-input mzt-set-input",
+      value: curArr.join(", "),
+      placeholder
+    });
+    input.addEventListener("input", () => {
+      const parsed = input.value.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+      setDraft(key, [...new Set(parsed)]);
+    });
+    return makeRow({ label, help, control: input });
+  };
+  const sentenceOpts = (services?.SENTENCE_SERVICES || []).map((svc) => [
+    svc.id,
+    typeof services?.getServiceDisplayName === "function" ? services.getServiceDisplayName(svc, draft, i18n) : isZh() ? svc.nameZh || svc.id : svc.nameEn || svc.id
+  ]);
+  const dictOpts = (services?.DICT_SERVICES || []).map((svc) => [
+    svc.id,
+    typeof services?.getServiceDisplayName === "function" ? services.getServiceDisplayName(svc, draft, i18n) : isZh() ? svc.nameZh || svc.id : svc.nameEn || svc.id
+  ]);
+  const srcLangOpts = LANGS.map((l) => [l.code, getLangName(l.code, isZh() ? "zh" : "en")]);
+  const dstLangOpts = LANGS.filter((l) => l.code !== "auto").map((l) => [
+    l.code,
+    getLangName(l.code, isZh() ? "zh" : "en")
+  ]);
+  const buildServicesTab = () => {
+    const panel = el("div", { class: "mzt-set-panel" });
+    const dynamicEngineBox = el("div", { class: "mzt-set-engine-card" });
+    const renderEngineDetails = () => {
+      const svcId = draft.translateService || "bing";
+      const svcDef = services?.getService?.(svcId) || null;
+      const consoleInfo = getServiceConsoleInfo(svcId, draft);
+      dynamicEngineBox.replaceChildren();
+      const headerRow = el("div", { class: "mzt-set-engine-head" });
+      const titleGroup = el("div", { class: "mzt-row", style: { gap: "6px", flexWrap: "wrap" } });
+      const titleText = (typeof services?.getServiceDisplayName === "function" ? services.getServiceDisplayName(svcDef || svcId, draft, i18n) : svcId) || svcId;
+      titleGroup.appendChild(el("strong", { class: "mzt-set-engine-title", text: titleText }));
+      if (svcDef?.group === 0 && !svcDef?.needsSecret) {
+        titleGroup.appendChild(
+          el("span", {
+            class: "mzt-badge mzt-badge-free",
+            text: T("免密钥 · 开箱即用", "No Key Needed")
+          })
+        );
+      } else if (svcDef?.group === 1 || svcDef?.requireExternalConfig) {
+        titleGroup.appendChild(
+          el("span", {
+            class: "mzt-badge mzt-badge-cache",
+            text: T("自建 / 本地服务", "Self-hosted / Local")
+          })
+        );
+      } else {
+        const hasKey = Boolean(String(draft[`${SECRET_KEY_PREFIX2}${svcId}`] || "").trim());
+        titleGroup.appendChild(
+          el("span", {
+            class: hasKey ? "mzt-badge mzt-badge-free" : "mzt-badge mzt-badge-fallback",
+            text: hasKey ? T("已填密钥", "Key Set") : T("需配置密钥", "Key Required")
+          })
+        );
+      }
+      const actionsGroup = el("div", { class: "mzt-row", style: { gap: "6px", flexWrap: "wrap" } });
+      if (consoleInfo?.url) {
+        actionsGroup.appendChild(
+          el(
+            "button",
+            {
+              type: "button",
+              class: "mzt-btn mzt-ghost mzt-btn-link",
+              title: consoleInfo.url,
+              on: {
+                click: () => {
+                  openExternalUrl(consoleInfo.url, { ctx });
+                  notifyPlugin(
+                    ctx,
+                    T(`已打开：${consoleInfo.labelZh}`, `Opened: ${consoleInfo.labelEn}`),
+                    { kind: "info", timeout: 2400 }
+                  );
+                }
+              }
+            },
+            svgIcon("external", 12),
+            el("span", { text: T(consoleInfo.labelZh, consoleInfo.labelEn) })
+          )
+        );
+        if (consoleInfo.secondaryUrl) {
+          actionsGroup.appendChild(
+            el(
+              "button",
+              {
+                type: "button",
+                class: "mzt-btn mzt-ghost mzt-btn-link",
+                title: consoleInfo.secondaryUrl,
+                on: {
+                  click: () => openExternalUrl(consoleInfo.secondaryUrl, { ctx })
+                }
+              },
+              svgIcon("key", 12),
+              el("span", { text: T(consoleInfo.secondaryLabelZh, consoleInfo.secondaryLabelEn) })
+            )
+          );
+        }
+      }
+      const testBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          on: {
+            click: async () => {
+              testBtn.disabled = true;
+              try {
+                const res = await rt.testService(svcId, draft);
+                if (res?.ok) {
+                  notifyPlugin(
+                    ctx,
+                    T(
+                      `测试成功 (${res.elapsedMs}ms)：${res.sample || "OK"}`,
+                      `Test passed (${res.elapsedMs}ms): ${res.sample || "OK"}`
+                    ),
+                    { kind: "success", timeout: 3600 }
+                  );
+                } else {
+                  notifyPlugin(
+                    ctx,
+                    T(
+                      `测试失败 (${res?.elapsedMs ?? 0}ms)：${res?.error || "未知错误"}`,
+                      `Test failed (${res?.elapsedMs ?? 0}ms): ${res?.error || "Unknown error"}`
+                    ),
+                    { kind: "error", timeout: 5200 }
+                  );
+                }
+              } catch (err) {
+                notifyPlugin(ctx, String(err?.message || err), { kind: "error", timeout: 5200 });
+              } finally {
+                testBtn.disabled = false;
+              }
+            }
+          }
+        },
+        svgIcon("sparkle", 12),
+        el("span", { text: T("测试连通性", "Test Connection") })
+      );
+      actionsGroup.appendChild(testBtn);
+      headerRow.append(titleGroup, actionsGroup);
+      dynamicEngineBox.appendChild(headerRow);
+      if (consoleInfo && (consoleInfo.keyHintZh || consoleInfo.keyHintEn)) {
+        dynamicEngineBox.appendChild(
+          el("div", {
+            class: "mzt-set-console-hint",
+            text: T(consoleInfo.keyHintZh, consoleInfo.keyHintEn)
+          })
+        );
+      }
+      if (SECRET_SET.has(svcId)) {
+        const placeholderMap = {
+          youdaozhiyun: "appKey#appSecret",
+          youdaozhiyunllm: "appKey#appSecret",
+          baidu: "appid#key",
+          baidufield: "appid#key",
+          tencent: "SecretId#SecretKey",
+          aliyun: "AccessKeyId#AccessKeySecret",
+          qwenmt: "sk-...",
+          huoshan: "AccessKeyId#SecretAccessKey",
+          xftrans: "AppID#ApiSecret#ApiKey",
+          caiyun: "your-caiyun-token",
+          niutranspro: "apikey 或 appId#apikey",
+          deeplfree: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx",
+          deeplpro: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
+          microsoft: "key#region",
+          openl: "service1,service2#apikey",
+          chatgpt: "sk-...",
+          claude: "sk-ant-...",
+          gemini: "AIza...",
+          google: "https://your-proxy.example.com（可选）",
+          googleapi: "https://your-proxy.example.com（可选）"
+        };
+        dynamicEngineBox.appendChild(
+          makeSecretInput(
+            svcId,
+            svcId === "google" || svcId === "googleapi" ? T("自建反代地址（可选，留空用官方）", "Proxy URL (optional)") : T("API 密钥（安全存入系统钥匙串）", "API Key (stored in OS keyring)"),
+            placeholderMap[svcId] || "API Key",
+            ""
+          )
+        );
+      }
+      if (svcId === "mymemory") {
+        dynamicEngineBox.appendChild(
+          makeTextInput("mymemoryEmail", T("MyMemory 邮箱（可选）", "MyMemory email (optional)"), {
+            placeholder: "you@example.com",
+            help: T("填写有效邮箱可将每日免费配额从 5,000 字升至 50,000 字。", "Raises free quota from 5k to 50k chars/day.")
+          })
+        );
+      } else if (svcId === "google") {
+        dynamicEngineBox.appendChild(makeTextInput("googleEndpoint", T("自定义镜像端点（可选）", "Custom endpoint"), { placeholder: "https://translate.google.com" }));
+      } else if (svcId === "googleapi") {
+        dynamicEngineBox.appendChild(makeTextInput("googleapiEndpoint", T("自定义镜像端点（可选）", "Custom endpoint"), { placeholder: "https://translate.googleapis.com" }));
+      } else if (svcId === "deeplx") {
+        dynamicEngineBox.appendChild(makeTextInput("deeplxEndpoint", T("DeepLX 接口地址", "DeepLX endpoint"), { placeholder: "https://www2.deepl.com/jsonrpc" }));
+      } else if (svcId === "deeplcustom") {
+        dynamicEngineBox.appendChild(makeTextInput("deeplcustomEndpoint", T("自建 DeepLX 地址", "DeepLX API URL"), { placeholder: "http://127.0.0.1:1188/translate" }));
+      } else if (svcId === "libretranslate") {
+        dynamicEngineBox.appendChild(makeTextInput("libretranslateEndpoint", T("LibreTranslate 地址", "Endpoint"), { placeholder: "http://localhost:5000" }));
+      } else if (svcId === "mtranserver") {
+        dynamicEngineBox.appendChild(makeTextInput("mtranserverEndpoint", T("MTranServer 地址", "Endpoint"), { placeholder: "http://localhost:8989/translate" }));
+        dynamicEngineBox.appendChild(makeToggle("mtranserverV3", T("启用 v3 兼容接口", "Use v3 API")));
+      } else if (svcId === "nllb") {
+        dynamicEngineBox.appendChild(
+          makeSelect("nllbMode", T("NLLB 后端模式", "NLLB mode"), [
+            ["nllb-api", "nllb-api (GET)"],
+            ["nllb-serve", "nllb-serve (POST)"]
+          ])
+        );
+        dynamicEngineBox.appendChild(makeTextInput("nllbApiEndpoint", "nllb-api URL", { placeholder: "http://localhost:7860" }));
+        dynamicEngineBox.appendChild(makeTextInput("nllbServeEndpoint", "nllb-serve URL", { placeholder: "http://localhost:6060" }));
+      } else if (svcId === "pot") {
+        dynamicEngineBox.appendChild(makeTextInput("potPort", T("Pot 本地监听端口", "Pot local port"), { isNumber: true, min: 1, max: 65535 }));
+      } else if (svcId === "tencent") {
+        dynamicEngineBox.appendChild(makeTextInput("tencentRegion", T("地域 (Region)", "Region"), { placeholder: "ap-shanghai" }));
+      } else if (svcId === "qwenmt") {
+        dynamicEngineBox.appendChild(makeTextInput("qwenmtModel", T("模型名称", "Model"), { placeholder: "qwen-mt-plus" }));
+        dynamicEngineBox.appendChild(makeTextInput("qwenmtEndpoint", T("接口端点", "Endpoint"), { placeholder: "https://dashscope.aliyuncs.com/compatible-mode" }));
+      } else if (svcId === "deeplfree" || svcId === "deeplpro") {
+        dynamicEngineBox.appendChild(
+          makeSelect("deeplFormality", T("语气风格 (Formality)", "Formality"), [
+            ["default", T("默认", "Default")],
+            ["more", T("正式", "More formal")],
+            ["less", T("口语", "Less formal")],
+            ["prefer_more", T("优先正式", "Prefer formal")],
+            ["prefer_less", T("优先口语", "Prefer informal")]
+          ])
+        );
+        if (svcId === "deeplpro") {
+          dynamicEngineBox.appendChild(makeTextInput("deeplProEndpoint", T("DeepL Pro 端点", "Endpoint"), { placeholder: "https://api.deepl.com/v2/translate" }));
+        }
+      } else if (svcId === "microsoft") {
+        dynamicEngineBox.appendChild(makeTextInput("microsoftRegion", T("Azure 区域（可选）", "Azure region"), { placeholder: "eastasia" }));
+      } else if (svcId === "xftrans") {
+        dynamicEngineBox.appendChild(
+          makeSelect("xftransEngine", T("讯飞翻译引擎", "iFlytek engine"), [
+            ["xftrans", T("讯飞自研 (itrans)", "iFlytek Native (itrans)")],
+            ["niutrans", T("讯飞小牛 (ntrans)", "iFlytek NiuTrans (ntrans)")]
+          ])
+        );
+      } else if (LLM_PREFIXES.has(svcId)) {
+        const isCustom = svcId.startsWith("customgpt");
+        if (isCustom) {
+          const presetStrip = el("div", { class: "mzt-preset-strip" });
+          presetStrip.appendChild(
+            el("span", { class: "mzt-muted", style: { fontSize: "11px" }, text: T("快捷平台（点击预填端点并可直达控制台）：", "Quick presets:") })
+          );
+          for (const p of CUSTOM_GPT_PROVIDER_LINKS) {
+            presetStrip.appendChild(
+              el(
+                "button",
+                {
+                  type: "button",
+                  class: "mzt-dict-pill",
+                  title: `${p.endpoint} · ${p.url}`,
+                  text: isZh() ? p.nameZh.split(" ")[0] : p.nameEn.split(" ")[0],
+                  on: {
+                    click: () => {
+                      setDraft(`${svcId}Name`, (isZh() ? p.nameZh : p.nameEn).slice(0, 20));
+                      setDraft(`${svcId}Endpoint`, p.endpoint);
+                      if (p.model) setDraft(`${svcId}Model`, p.model);
+                      renderEngineDetails();
+                      notifyPlugin(
+                        ctx,
+                        T(`已预填 ${p.nameZh} 参数，可点击上方按钮直达密钥页`, `Applied ${p.nameEn} preset`),
+                        { kind: "info", timeout: 2400 }
+                      );
+                    }
+                  }
+                }
+              )
+            );
+          }
+          dynamicEngineBox.appendChild(presetStrip);
+          dynamicEngineBox.appendChild(makeTextInput(`${svcId}Name`, T("自定义显示名称（≤20字）", "Display name"), { placeholder: "DeepSeek / Ollama" }));
+          dynamicEngineBox.appendChild(
+            makeSelect(`${svcId}ApiFormat`, T("API 协议格式", "API format"), [
+              ["openai", "OpenAI / Ollama"],
+              ["anthropic", "Anthropic Messages"]
+            ])
+          );
+        }
+        dynamicEngineBox.appendChild(makeTextInput(`${svcId}Endpoint`, T("接口端点 (Endpoint)", "Endpoint URL")));
+        if (svcId !== "gemini") {
+          dynamicEngineBox.appendChild(makeTextInput(`${svcId}Model`, T("模型名称 (Model)", "Model")));
+        }
+        dynamicEngineBox.appendChild(
+          makeSelect(`${svcId}PromptPreset`, T("提示词预设", "Prompt preset"), [
+            ["academic", T("学术论文精译（默认）", "Academic (Default)")],
+            ["general", T("通用流畅译文", "General fluent")],
+            ["literal", T("忠实直译", "Faithful literal")],
+            ["polish", T("学术润色增强", "Academic polish")],
+            ["custom", T("使用下方自定义 Prompt", "Custom prompt")]
+          ])
+        );
+        if (draft[`${svcId}PromptPreset`] === "custom" || draft[`${svcId}Prompt`]) {
+          dynamicEngineBox.appendChild(
+            makeTextarea(`${svcId}Prompt`, T("自定义提示词", "Custom prompt"), {
+              rows: 3,
+              placeholder: LLM_PROMPT_PRESETS2.academic
+            })
+          );
+        }
+      }
+    };
+    panel.appendChild(
+      makeSelect(
+        "translateService",
+        T("默认翻译服务", "Default translation service"),
+        sentenceOpts,
+        T("内置 11 款免密引擎开箱即用；切换到需密钥服务时，下方会即时展开密钥输入框与官网申请直达入口。", "11 free engines work out of the box; keyed services reveal their key input and official portal link below."),
+        () => renderEngineDetails()
+      )
+    );
+    renderEngineDetails();
+    panel.appendChild(dynamicEngineBox);
+    panel.appendChild(makeSelect("sourceLanguage", T("默认源语言", "Source language"), srcLangOpts));
+    panel.appendChild(makeSelect("targetLanguage", T("默认目标语言", "Target language"), dstLangOpts));
+    panel.appendChild(
+      makeSelect(
+        "secondTargetLanguage",
+        T("第二目标语言（同语自动互译）", "Secondary target (auto-reverse)"),
+        [["", T("关闭（不自动切换）", "Off")], ...dstLangOpts],
+        T("当源语言为自动检测且与目标语相同时自动翻转（如中↔英）。", "Auto-flips translation direction when detected source matches target.")
+      )
+    );
+    panel.appendChild(makeSelect("dictService", T("默认词典服务", "Default dictionary service"), dictOpts));
+    const quickTools = el(
+      "div",
+      { class: "mzt-row", style: { flexWrap: "wrap", gap: "8px", marginTop: "6px" } },
+      el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          on: { click: () => openKeyManager?.() }
+        },
+        svgIcon("key", 13),
+        el("span", { text: T("批量管理全部服务密钥", "Manage All Keys") })
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          on: { click: () => openCustomGptRenamer?.() }
+        },
+        svgIcon("edit", 13),
+        el("span", { text: T("配置 / 重命名自定义 GPT 1–3", "Configure Custom GPT 1–3") })
+      )
+    );
+    panel.appendChild(quickTools);
+    return panel;
+  };
+  const buildTriggerTab = () => {
+    const panel = el("div", { class: "mzt-set-panel" });
+    const triggerSubHost = el("div", { class: "mzt-set-subhost" });
+    const renderTriggerSub = () => {
+      triggerSubHost.replaceChildren();
+      if (!draft.enablePopup) return;
+      if (draft.selectionTriggerMode === "icon") {
+        triggerSubHost.appendChild(
+          makeSelect(
+            "triggerIconBehavior",
+            T("悬浮图标激活方式", "Floating icon trigger"),
+            [
+              ["hover", T("光标悬停即展开（约 160ms，也支持点击）", "Hover to open (160ms, click also works)")],
+              ["click", T("仅点击图标后展开", "Click only")]
+            ],
+            T("选中文本后仅在选区右侧浮现轻巧墨点图标，不直接弹出大窗，避免打断阅读与编辑。", "Shows a subtle ink-dot icon beside your selection without blocking text.")
+          )
+        );
+      } else if (draft.selectionTriggerMode === "modifier") {
+        triggerSubHost.appendChild(
+          makeSelect(
+            "triggerModifier",
+            T("划词触发修饰键", "Trigger modifier key"),
+            [
+              ["alt", T("Alt / Option（推荐，零冲突）", "Alt / Option (recommended)")],
+              ["ctrl", T("Ctrl / ⌘（不干扰 Ctrl+C/V 组合键）", "Ctrl / Cmd (ignores Ctrl+C/V combos)")],
+              ["shift", T("Shift", "Shift")]
+            ],
+            T("支持两种习惯：① 划词松手时按住该键；② 正常选中后单独轻按一下该键即触发翻译。", "Hold modifier on release OR select normally then tap modifier alone.")
+          )
+        );
+      }
+    };
+    panel.appendChild(
+      makeToggle(
+        "enablePopup",
+        T("划词时启用浮窗 / 轻触发", "Enable selection pop-up / trigger"),
+        T("关闭后仅可通过侧栏或命令面板查看译文。", "When off, use side panel or commands instead."),
+        () => renderTriggerSub()
+      )
+    );
+    panel.appendChild(
+      makeSelect(
+        "selectionTriggerMode",
+        T("划词触发方式", "Selection trigger mode"),
+        [
+          ["auto", T("划词立即弹出翻译窗口（默认）", "Auto pop-up immediately (default)")],
+          ["icon", T("选区旁显示悬浮图标（悬停/点击展开，推荐无打扰）", "Floating icon beside selection (hover/click)")],
+          ["modifier", T("修饰键配合触发（按住/轻按 Alt·Ctrl·Shift 才翻译）", "Modifier key trigger (non-intrusive)")],
+          ["manual", T("仅手动触发（快捷键 / 右键 / 命令面板）", "Manual only (hotkey / menu / command)")]
+        ],
+        T("不想每次划选都被弹窗打断时，切换为「悬浮图标」或「修饰键触发」。", "Pick Floating Icon or Modifier Key for distraction-free reading."),
+        () => renderTriggerSub()
+      )
+    );
+    renderTriggerSub();
+    panel.appendChild(triggerSubHost);
+    panel.appendChild(
+      makeToggle(
+        "autoTranslate",
+        T("打开窗口后自动发起翻译", "Automatically start translation"),
+        T("关闭后弹窗仅显示「翻译」按钮，需手动点击才发请求。", "When off, click Translate inside the pop-up to run.")
+      )
+    );
+    panel.appendChild(
+      makeToggle(
+        "enableDict",
+        T("单词自动查词典", "Use dictionary for single words"),
+        T("查词优先返回音标与词典释义，无结果时自动回退句子翻译。", "Routes single words to dictionary with sentence fallback.")
+      )
+    );
+    panel.appendChild(
+      makeToggle(
+        "dictProgressiveDisclosure",
+        T("单词弹窗层层递进展示（先看核心释义）", "Progressive dictionary cards (compact first)"),
+        T("默认仅展示音标与核心释义，窗口小巧不遮挡正文；点击底部胶囊按需展开词形、同义词、短语与例句。", "Shows core meanings first; click pills to reveal forms, synonyms, phrases, and examples.")
+      )
+    );
+    panel.appendChild(
+      makeToggle(
+        "enablePdfAdapter",
+        T("PDF / TXT / 表格专项划词与文本优化", "PDF / TXT / Table selection & PDF text optimizer"),
+        T("适配 Markdown 表格单元格、PDF.js 文本层、DOCX/HTML 预览与 TXT 文件；自动修复 PDF 双栏错行、连字拆分、孤立页码与英文断词。", "Enables selection translation in tables, PDFs, TXT, and attachments with deep PDF text reconstruction.")
+      )
+    );
+    panel.appendChild(makeToggle("mergeLineBreaks", T("自动合并 PDF / TXT 句中硬换行", "Auto-join soft line breaks")));
+    panel.appendChild(makeToggle("protectMarkdown", T("保护 Markdown 语法与 LaTeX 公式", "Protect Markdown & LaTeX formulas")));
+    panel.appendChild(makeToggle("concatKey", T("按住 Ctrl/⌘ 划词跨段拼接", "Hold Ctrl/⌘ to concatenate selections")));
+    panel.appendChild(makeToggle("showPlayBtn", T("显示发音与朗读按钮 🔊", "Show audio & TTS buttons")));
+    panel.appendChild(makeToggle("autoPlay", T("查词时自动朗读首个发音", "Auto-play pronunciation on word lookup")));
+    const noteTplHost = el("div", { class: "mzt-set-subhost" });
+    const renderNoteTpl = () => {
+      noteTplHost.replaceChildren();
+      if (draft.enableNote && draft.noteInsertMode === "custom") {
+        noteTplHost.appendChild(
+          makeTextarea("noteTemplate", T("自定义插入模板", "Custom note template"), {
+            rows: 3,
+            placeholder: "\n> {{result}}\n",
+            help: T("可用占位符：{{raw}}、{{result}}、{{service}}、{{splitChar}}。", "Placeholders: {{raw}}, {{result}}, {{service}}, {{splitChar}}.")
+          })
+        );
+      }
+    };
+    panel.appendChild(makeToggle("enableNote", T("启用「加入笔记」动作", "Enable Add to Note"), "", () => renderNoteTpl()));
+    panel.appendChild(
+      makeSelect(
+        "noteInsertMode",
+        T("加入笔记插入模式", "Note insertion mode"),
+        [
+          ["append", T("追加译文", "Append")],
+          ["blockquote", T("引用块 (> )", "Blockquote (> )")],
+          ["callout", T("折叠标注 (Callout)", "Callout")],
+          ["replace", T("替换原文", "Replace")],
+          ["custom", T("自定义模板", "Custom template")]
+        ],
+        T("写入前自动校验文档与选区，阅读模式与 PDF/附件下安全禁用写入。", "Validates document and selection before inserting."),
+        () => renderNoteTpl()
+      )
+    );
+    renderNoteTpl();
+    panel.appendChild(noteTplHost);
+    return panel;
+  };
+  const buildUiTab = () => {
+    const panel = el("div", { class: "mzt-set-panel" });
+    panel.appendChild(makeTextInput("fontSize", T("译文字号 (px)", "Font size (px)"), { isNumber: true, min: 10, max: 28 }));
+    panel.appendChild(
+      makeSelect(
+        "lineHeight",
+        T("译文行高", "Line height"),
+        LINE_HEIGHT_OPTIONS.map((v) => [v, v])
+      )
+    );
+    panel.appendChild(makeToggle("keepPopupSize", T("记住手动调整后的弹窗尺寸", "Remember manually resized pop-up size")));
+    panel.appendChild(makeToggle("hidePopupTextarea", T("精简弹窗（仅留操作按钮）", "Compact pop-up (buttons only)")));
+    panel.appendChild(makeToggle("reverseOrder", T("侧栏译文显示在原文上方", "Show translation above original in panel")));
+    panel.appendChild(makeToggle("showSidebarRaw", T("侧栏显示原文输入框", "Show source editor in side panel")));
+    panel.appendChild(makeToggle("showSidebarEngine", T("侧栏显示服务选择器", "Show engine selector in side panel")));
+    panel.appendChild(makeToggle("showSidebarLanguage", T("侧栏显示语言方向条", "Show language bar in side panel")));
+    panel.appendChild(makeToggle("showSidebarCopy", T("侧栏显示复制与朗读按钮", "Show copy & speak buttons in side panel")));
+    panel.appendChild(makeToggle("showSidebarConcat", T("侧栏显示拼接开关", "Show concat toggle in side panel")));
+    panel.appendChild(
+      makeTextInput("hotkeyTranslate", T("快捷键：翻译当前选区", "Hotkey: Translate selection"), {
+        placeholder: "Alt-Shift-t",
+        help: T("支持 Mod / Ctrl / Alt / Shift + 字母，留空则不绑定。", "e.g. Alt-Shift-t; leave blank to disable.")
+      })
+    );
+    panel.appendChild(
+      makeTextInput("hotkeyPanel", T("快捷键：打开翻译侧栏", "Hotkey: Open side panel"), {
+        placeholder: "Alt-Shift-p"
+      })
+    );
+    panel.appendChild(
+      makeTextInput("hotkeyStandalone", T("快捷键：打开多引擎对比窗口", "Hotkey: Open comparison window"), {
+        placeholder: "Alt-Shift-w"
+      })
+    );
+    return panel;
+  };
+  const buildAdvancedTab = () => {
+    const panel = el("div", { class: "mzt-set-panel" });
+    panel.appendChild(
+      makeCsvListInput(
+        "fallbackServices",
+        T("自动容错备用服务链", "Fallback service chain"),
+        "huoshanweb, googleapi, mymemory",
+        T("逗号分隔的服务 ID，主服务失败或未配置密钥时按序自动降级。", "Comma-separated service IDs used when the primary engine fails.")
+      )
+    );
+    panel.appendChild(
+      makeCsvListInput(
+        "extraServices",
+        T("多引擎对比窗口默认列", "Comparison window default engines"),
+        "bing, huoshanweb",
+        T("多引擎同屏对比窗口启动时加载的服务 ID 列表。", "Comma-separated engines shown in the comparison view.")
+      )
+    );
+    panel.appendChild(
+      makeTextInput("disabledLanguages", T("禁用自动翻译的源语言", "Skip auto-translate for languages"), {
+        placeholder: "zh,zh-CN,zh-Hans,中文",
+        help: T("自动划词遇到这些语言时跳过（手动翻译与双语自动互译仍可用）。", "Comma-separated language codes skipped during auto-selection.")
+      })
+    );
+    panel.appendChild(makeToggle("llmStream", T("LLM 流式逐字输出", "Stream LLM translations")));
+    panel.appendChild(makeToggle("attachDocContext", T("向 LLM 附带文档标题与上下文", "Attach document context to LLM")));
+    panel.appendChild(makeToggle("hideUnconfiguredServices", T("快捷选择器隐藏未配置密钥的服务", "Hide unconfigured keyed services in selectors")));
+    panel.appendChild(makeToggle("stripEmptyLines", T("翻译前去除多余空行", "Strip blank lines before translation")));
+    panel.appendChild(
+      makeToggle(
+        "sponsorReminder",
+        T("允许长期使用后的温和支持提示", "Gentle coffee reminder after sustained use"),
+        T("仅在累计多次翻译并跨多日使用后偶尔轻提示一次（可随时关闭，绝不反复打扰）。", "At most a subtle one-off reminder after sustained multi-day usage.")
+      )
+    );
+    panel.appendChild(makeTextInput("cacheSize", T("翻译缓存容量（条）", "Cache size"), { isNumber: true, min: 0, max: 5e3 }));
+    panel.appendChild(makeTextInput("historySize", T("历史记录保留条数", "History limit"), { isNumber: true, min: 0, max: 500 }));
+    panel.appendChild(makeTextInput("resultRegex", T("译文正则清理（可选）", "Result cleanup regex (optional)"), { placeholder: "" }));
+    const maintRow = el(
+      "div",
+      { class: "mzt-row", style: { flexWrap: "wrap", gap: "8px", marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--mzt-border)" } },
+      el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          on: {
+            click: async () => {
+              await rt.clearCache();
+              await rt.clearHistory();
+              notifyPlugin(ctx, T("已清空翻译缓存与历史记录", "Cache and history cleared"), { kind: "success" });
+            }
+          }
+        },
+        svgIcon("trash", 13),
+        el("span", { text: T("清空缓存与历史", "Clear Cache & History") })
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          on: { click: () => openHelpDialog?.() }
+        },
+        svgIcon("help", 13),
+        el("span", { text: T("使用帮助与新手指南", "User Guide & Help") })
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          on: { click: () => openSupportDialog2?.() }
+        },
+        svgIcon("coffee", 13),
+        el("span", { text: T("支持与赞助 ☕", "Support & Sponsor ☕") })
+      ),
+      typeof openNativeSettings === "function" ? el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          on: { click: () => openNativeSettings() }
+        },
+        svgIcon("external", 12),
+        el("span", { text: T("Morz 系统插件设置", "Morz Native Settings") })
+      ) : null
+    );
+    panel.appendChild(maintRow);
+    return panel;
+  };
+  const tabs = [
+    { id: "services", label: T("服务与密钥", "Services & Keys"), build: buildServicesTab },
+    { id: "trigger", label: T("划词与触发", "Selection & Triggers"), build: buildTriggerTab },
+    { id: "ui", label: T("界面与快捷键", "UI & Shortcuts"), build: buildUiTab },
+    { id: "advanced", label: T("高级与帮助", "Advanced & Help"), build: buildAdvancedTab }
+  ];
+  const tabBar = el("div", { class: "mzt-settings-tabs", role: "tablist" });
+  const contentHost = el("div", { class: "mzt-settings-content" });
+  const tabBtnMap = /* @__PURE__ */ new Map();
+  const switchTab = (tabId) => {
+    const found = tabs.find((t) => t.id === tabId) || tabs[0];
+    for (const [id, btn] of tabBtnMap.entries()) {
+      const active = id === found.id;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    }
+    contentHost.replaceChildren(found.build());
+    contentHost.scrollTop = 0;
+  };
+  for (const t of tabs) {
+    const btn = el("button", {
+      type: "button",
+      class: "mzt-settings-tab",
+      role: "tab",
+      text: t.label,
+      on: { click: () => switchTab(t.id) }
+    });
+    tabBtnMap.set(t.id, btn);
+    tabBar.appendChild(btn);
+  }
+  dlg.body.classList.add("mzt-settings-body");
+  dlg.body.append(tabBar, contentHost);
+  switchTab(initialTab);
+  dirtyBadgeEl = el(
+    "span",
+    { class: "mzt-settings-dirty-badge", hidden: true },
+    el("span", { class: "mzt-settings-dirty-dot", aria: { hidden: "true" } }),
+    el("span", { text: T("有未保存的更改", "Unsaved changes") })
+  );
+  const cancelBtn = el("button", {
+    type: "button",
+    class: "mzt-btn mzt-settings-cancel-btn",
+    text: T("取消", "Cancel"),
+    on: { click: () => dlg.close() }
+  });
+  applyBtnEl = el("button", {
+    type: "button",
+    class: "mzt-btn mzt-settings-apply-btn",
+    text: T("应用", "Apply"),
+    disabled: true,
+    on: { click: () => void persistDraft({ closeAfter: false }) }
+  });
+  saveBtnEl = el(
+    "button",
+    {
+      type: "button",
+      class: "mzt-btn mzt-primary mzt-settings-save-btn",
+      on: { click: () => void persistDraft({ closeAfter: true }) }
+    },
+    svgIcon("check", 13),
+    el("span", { text: T("保存", "Save") })
+  );
+  const footRight = el("div", { class: "mzt-row", style: { gap: "6px" } }, cancelBtn, applyBtnEl, saveBtnEl);
+  dlg.foot.classList.add("mzt-settings-foot");
+  dlg.foot.append(dirtyBadgeEl, footRight);
+  syncDirtyUi();
+  return dlg;
+}
+
 // src/ui/dialogs.js
 var SVG_NS4 = "http://www.w3.org/2000/svg";
 var DIALOG_SVG_SHAPES = {
@@ -22554,13 +24957,10 @@ function makeI18nHelper3(i18n, ctx) {
   return { isZh, L: L3 };
 }
 function notify3(ctx, msg, kind = "info", timeout) {
-  try {
-    ctx?.ui?.notice?.(String(msg || ""), {
-      kind,
-      timeout: timeout ?? (kind === "error" ? 5e3 : 3e3)
-    });
-  } catch {
-  }
+  notifyPlugin(ctx, String(msg || ""), {
+    kind,
+    timeout: timeout ?? (kind === "error" ? 5e3 : 3e3)
+  });
 }
 function getServiceLabel3(services, svcOrId, settings, i18n) {
   if (!svcOrId) return "";
@@ -22653,7 +25053,8 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
     }
     const layer = el("div", {
       class: "mzt-dialog-layer",
-      dataset: { plugin: "morz-translate" }
+      dataset: { plugin: "morz-translate", morzOverlay: "true" },
+      style: { zIndex: String(allocateDialogZIndex()) }
     });
     const cardStyle = width ? { width: `min(${width}px, calc(100vw - 32px))` } : void 0;
     const card = el("div", {
@@ -22732,14 +25133,23 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
       globalThis.window?.addEventListener?.("blur", onEnd);
     };
     head.addEventListener("mousedown", onHeadMouseDown);
+    const onCardFocusMouseDown = () => {
+      bringLayerToFront(layer);
+      if (openCards.has(handle)) {
+        openCards.delete(handle);
+        openCards.add(handle);
+      }
+    };
+    card.addEventListener("mousedown", onCardFocusMouseDown, true);
     const onKeyDown = (ev) => {
       if (ev.key !== "Escape" || ev.defaultPrevented) return;
       const all = [...openCards];
       if (all[all.length - 1] !== handle) return;
       ev.preventDefault();
+      ev.stopPropagation();
       handle.close();
     };
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     const handle = {
       kind,
       layer,
@@ -22747,6 +25157,13 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
       head,
       body,
       foot,
+      bringToFront() {
+        bringLayerToFront(layer);
+        if (openCards.has(handle)) {
+          openCards.delete(handle);
+          openCards.add(handle);
+        }
+      },
       onCleanup(fn) {
         if (typeof fn === "function") extraCleanups.add(fn);
       },
@@ -22759,7 +25176,8 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
         closed = true;
         if (activeDragEnd) activeDragEnd();
         head.removeEventListener("mousedown", onHeadMouseDown);
-        document.removeEventListener("keydown", onKeyDown);
+        card.removeEventListener("mousedown", onCardFocusMouseDown, true);
+        document.removeEventListener("keydown", onKeyDown, true);
         for (const fn of [...extraCleanups]) {
           try {
             fn();
@@ -22943,7 +25361,7 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
   const openQuickPick = ({ title, placeholder, emptyText, items, onPick, onCancel }) => {
     if (disposed) return { close() {
     } };
-    if (typeof ctx?.ui?.quickPick === "function") {
+    if (!hasHighOverlayOpen() && typeof ctx?.ui?.quickPick === "function") {
       try {
         const handle = ctx.ui.quickPick({
           placeholder: placeholder || title,
@@ -23237,6 +25655,12 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
         value: "clearCacheAndHistory"
       },
       {
+        label: L3("qp.openHelp", "使用帮助与新手指南", "Help & Quick Start"),
+        detail: L3("qp.actHelpDesc", "免密钥开箱用法、PDF/表格适配、防打扰触发方式与常见问答", "Quick start, PDF/table tips, trigger modes & FAQ"),
+        icon: "help",
+        value: "openHelp"
+      },
+      {
         label: L3("qp.openSupport", "支持与赞助 ☕", "Support & Sponsor ☕"),
         detail: L3("qp.actSupportDesc", "开源免费，请作者喝杯咖啡或前往 GitHub 反馈", "Free & open-source · Buy a coffee or visit GitHub"),
         icon: "coffee",
@@ -23253,6 +25677,11 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
           switch (act) {
             case "openSettings":
               await (actions.onOpenSettings || actions.openSettings)?.();
+              break;
+            case "openHelp":
+              if (typeof actions.openHelp === "function") actions.openHelp();
+              else if (typeof actions.onOpenHelp === "function") actions.onOpenHelp();
+              else openHelpDialog();
               break;
             case "openSupport":
               if (typeof actions.openSupport === "function") actions.openSupport();
@@ -23500,11 +25929,38 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
       svgIcon("sparkle", 13),
       el("span", { text: L3("btn.testKey", "一键测试", "Test key") })
     );
+    const openConsoleBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        title: L3("btn.openServiceConsole", "打开当前服务申请页 / 控制台 ↗", "Open API Console ↗"),
+        on: {
+          click: () => {
+            const targetId = testSvcSelect.value || rt?.settings?.translateService || "";
+            const info = getServiceConsoleInfo(targetId, rt?.settings);
+            if (!info?.url) {
+              notify3(
+                ctx,
+                L3("msg.serviceNoKeyNeeded", "该服务为免密钥服务，无需申请 API Key。", "This service needs no API key."),
+                "info"
+              );
+              return;
+            }
+            openExternalUrl(info.url, { ctx, notify: (m, o) => notify3(ctx, m, o?.kind) });
+            notify3(ctx, `${isZh() ? "已打开" : "Opened"}：${isZh() ? info.labelZh : info.labelEn}`, "info", 2200);
+          }
+        }
+      },
+      svgIcon("external", 12),
+      el("span", { text: L3("btn.apiConsoleShort", "申请 / 控制台", "Console") })
+    );
     const testRow = el(
       "div",
-      { class: "mzt-row" },
+      { class: "mzt-row", style: { flexWrap: "wrap" } },
       el("span", { class: "mzt-muted", text: L3("dlg.keyMgrTestLabel", "快速测试：", "Test:") }),
       testSvcSelect,
+      openConsoleBtn,
       testBtn
     );
     const validateAndParse = ({ format = false } = {}) => {
@@ -23771,6 +26227,29 @@ ${warnings.join("\n")}`,
         svgIcon("sparkle", 12),
         el("span", { text: L3("btn.test", "测试", "Test") })
       );
+      const slotConsoleBtn = el(
+        "button",
+        {
+          type: "button",
+          class: "mzt-btn mzt-ghost",
+          title: L3("btn.openServiceConsole", "打开对应平台控制台 ↗", "Open Provider Console ↗"),
+          on: {
+            click: () => {
+              const info = getServiceConsoleInfo(slot.id, {
+                ...rt?.settings || {},
+                [`${slot.id}Name`]: nameInput.value.trim(),
+                [`${slot.id}Endpoint`]: endpointInput.value.trim()
+              });
+              if (info?.url) {
+                openExternalUrl(info.url, { ctx });
+                notify3(ctx, `${isZh() ? "已打开" : "Opened"}：${isZh() ? info.labelZh : info.labelEn}`, "info", 2200);
+              }
+            }
+          }
+        },
+        svgIcon("external", 12),
+        el("span", { text: L3("btn.apiConsoleShort", "控制台", "Console") })
+      );
       const section = el(
         "div",
         {
@@ -23790,7 +26269,7 @@ ${warnings.join("\n")}`,
             class: "mzt-form-label",
             text: `${L3("dlg.slotLabel", "槽位", "Slot")} ${slot.index} (${slot.id})`
           }),
-          el("div", { class: "mzt-row", style: { gap: "6px" } }, slotStatus, slotTestBtn)
+          el("div", { class: "mzt-row", style: { gap: "6px" } }, slotStatus, slotConsoleBtn, slotTestBtn)
         ),
         el("div", { class: "mzt-row" }, nameInput, counterEl, formatSelect),
         el(
@@ -24651,7 +27130,11 @@ ${warnings.join("\n")}`,
     thanksBtn.addEventListener("click", async () => {
       syncSupporterUi(true);
       try {
-        await ctx?.storage?.set?.("supporter", true);
+        if (typeof rt?.setSupporterFlag === "function") {
+          await rt.setSupporterFlag(true);
+        } else {
+          await ctx?.storage?.set?.("supporter", true);
+        }
       } catch {
       }
       notify3(
@@ -24699,9 +27182,474 @@ ${warnings.join("\n")}`,
     dlg.foot.append(thanksBtn, linksRow);
     return dlg;
   };
+  const openConfirmDialog = ({
+    title,
+    message,
+    saveText,
+    discardText,
+    cancelText,
+    onSave,
+    onDiscard,
+    onCancel
+  } = {}) => {
+    const dlg = createFloatingCard({
+      kind: "confirm",
+      title: title || L3("dlg.confirmTitle", "确认操作", "Confirm"),
+      iconName: "alert",
+      width: 420,
+      cardClass: "mzt-confirm-card"
+    });
+    if (!dlg) return null;
+    let handled = false;
+    dlg.body.appendChild(
+      el("div", {
+        class: "mzt-confirm-msg",
+        text: message || ""
+      })
+    );
+    const cancelBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: cancelText || L3("btn.cancel", "取消", "Cancel"),
+      on: {
+        click: () => {
+          handled = true;
+          dlg.close(true);
+          onCancel?.();
+        }
+      }
+    });
+    const discardBtn = typeof onDiscard === "function" ? el("button", {
+      type: "button",
+      class: "mzt-btn mzt-danger",
+      text: discardText || L3("btn.discard", "放弃更改", "Discard"),
+      on: {
+        click: () => {
+          handled = true;
+          dlg.close(true);
+          onDiscard();
+        }
+      }
+    }) : null;
+    const saveBtn = typeof onSave === "function" ? el("button", {
+      type: "button",
+      class: "mzt-btn mzt-primary",
+      text: saveText || L3("btn.saveAndClose", "保存并关闭", "Save & Close"),
+      on: {
+        click: async () => {
+          handled = true;
+          dlg.close(true);
+          await onSave();
+        }
+      }
+    }) : null;
+    dlg.onCleanup(() => {
+      if (!handled) onCancel?.();
+    });
+    dlg.foot.append(cancelBtn, discardBtn, saveBtn);
+    return dlg;
+  };
+  const openHelpDialog = ({ initialTab = "start", isFirstInstall = false } = {}) => {
+    const zh = isZh();
+    const T = (c, e) => zh ? c : e;
+    const dlg = createFloatingCard({
+      kind: "help",
+      title: isFirstInstall ? T("欢迎使用墨译 · InkTrans", "Welcome to InkTrans") : T("墨译 · 使用帮助与快速上手", "InkTrans · Help & Quick Start"),
+      iconName: "help",
+      width: 600,
+      cardClass: "mzt-help-card"
+    });
+    if (!dlg) return null;
+    if (isFirstInstall) {
+      void rt?.markOnboardingSeen?.();
+    }
+    const makeCard = (titleText, items) => {
+      const list = el("ul", { class: "mzt-help-list" });
+      for (const item of items) {
+        list.appendChild(el("li", { text: item }));
+      }
+      return el(
+        "div",
+        { class: "mzt-help-section" },
+        el("div", { class: "mzt-help-section-title", text: titleText }),
+        list
+      );
+    };
+    const buildStartTab = () => {
+      const wrap = el("div", { class: "mzt-help-panel" });
+      wrap.appendChild(
+        el(
+          "div",
+          { class: "mzt-help-banner" },
+          el("strong", {
+            text: T(
+              "无需配置 API 密钥即可立即翻译句子与查单词！",
+              "Zero API key needed to translate sentences and look up words right away!"
+            )
+          }),
+          el("div", {
+            class: "mzt-muted",
+            text: T(
+              "插件默认启用免密「必应翻译」，并内置火山网页、有道免费、Google、CNKI 学术等 11 款免密钥引擎与自动容错备用链。首次发起翻译若出现 Morz 联网授权弹窗，点击「允许」即可正常使用。",
+              "InkTrans defaults to keyless Bing Translate with 11 built-in free engines and automatic fallback. Click Allow if Morz asks for network permission on first translation."
+            )
+          })
+        )
+      );
+      wrap.appendChild(
+        makeCard(T("一、三种划词触发模式（拒绝打扰）", "1. Three Selection Trigger Modes"), [
+          T("划词立即弹出（默认）：在正文、表格、PDF 或 TXT 中选中文本即弹出小窗。", "Auto Pop-up (default): Instant pop-up on selecting text in notes, tables, PDFs, or TXT."),
+          T("悬浮图标模式（推荐无打扰）：选中后只在选区右侧浮现精致小图标，光标轻停即可展窗，平时完全不挡字。", "Floating Icon (distraction-free): Shows a tiny icon beside selection; hover or click to translate."),
+          T("修饰键触发模式：划词松手时按住 Alt（推荐无冲突）/ Ctrl / Shift，或常规划选后单敲一下修饰键再触发，不干扰 Ctrl+C 复制。", "Modifier Key Mode: Hold Alt/Ctrl/Shift at release, or select normally then tap the modifier alone.")
+        ])
+      );
+      wrap.appendChild(
+        makeCard(T("二、如何升级为付费 API 或大模型翻译？", "2. Using Paid APIs or LLMs (Optional)"), [
+          T("打开「设置中心 → 服务与密钥」，切换至 DeepL、百度、腾讯、阿里、DeepSeek、ChatGPT、Claude、Gemini 或本地 Ollama。", "Open Settings → Services & Keys and pick DeepL, OpenAI, Claude, Gemini, DeepSeek, or local Ollama."),
+          T("所选服务卡片顶部均配有「官网控制台 / 申请密钥 ↗」直达按钮，填好密钥后点「测试连通性」验证，点「应用」即可不关窗生效。", "Each engine card includes a direct API Console link, live Test Connection button, and Apply-without-closing."),
+          T("若不慎切换到未配密钥的服务导致报错，错误卡片上可直接点击「切回免密必应立即翻译」。", "If an unconfigured keyed engine fails, click 'Use Free Bing Now' directly on the error card.")
+        ])
+      );
+      return wrap;
+    };
+    const buildFeaturesTab = () => {
+      const wrap = el("div", { class: "mzt-help-panel" });
+      wrap.appendChild(
+        makeCard(T("全文件与富文本场景适配", "Supported Documents & Formats"), [
+          T("Markdown 正文与表格：编辑模式、阅读模式以及 Markdown 表格单元格内均可直接划词翻译。", "Markdown & Tables: Works in Live Preview, Reading Mode, and directly inside table cells."),
+          T("PDF 与 TXT 文件：支持 Morz 内置 PDF 阅读器与 TXT 文本划词；PDF 自动修复双栏错行、连字拆分（ﬁ/ﬂ）、断词连字符与孤立页码。", "PDF & TXT: Supports PDF.js text layers, DOCX/HTML previews, and TXT files with automatic PDF reflow & ligature cleanup."),
+          T("层层递进查词卡片：选中单个单词默认仅显示音标与核心释义，保持小巧；点击底部「词形 / 同义词 / 短语 / 例句」胶囊按需逐层展开。", "Progressive Dictionary Cards: Shows phonetics and core meanings first; click pills to reveal forms, synonyms, phrases, and examples.")
+        ])
+      );
+      wrap.appendChild(
+        makeCard(T("高效工作流工具", "Productivity Workflows"), [
+          T("加入笔记（5 种模式）：追加译文、引用块、折叠标注、替换原文或自定义模板。", "Add to Note (5 modes): Append, Blockquote, Callout, Replace, or Custom Template."),
+          T("跨段拼接：按住 Ctrl/⌘ 连续划词可自动拼接多段内容一起翻译。", "Concatenate: Hold Ctrl/⌘ while selecting multiple passages to translate together."),
+          T("多引擎同屏对比 & 整篇文档翻译：支持同时对比多家引擎译文，或一键生成双语对照 / 纯译文新文件（不覆盖原稿）。", "Multi-engine Comparison & Full-document Translation: Compare engines side by side or generate bilingual copies safely.")
+        ])
+      );
+      return wrap;
+    };
+    const buildFaqTab = () => {
+      const wrap = el("div", { class: "mzt-help-panel" });
+      wrap.appendChild(
+        makeCard(T("快捷入口与快捷键", "Quick Access & Shortcuts"), [
+          T("命令面板：按 Ctrl/⌘+P 搜索「墨译」即可调用全部命令（翻译选区、打开侧栏、多引擎对比、整篇翻译、设置、帮助）。", "Command Palette: Search 'InkTrans' for all actions (translate, side panel, comparison, settings, help)."),
+          T("状态栏：左键单击底部「墨译」切换翻译侧栏，右键单击弹出快捷动作菜单。", "Status Bar: Left-click toggles side panel; right-click opens quick actions."),
+          T("自定义快捷键：在「设置中心 → 界面与快捷键」中可自由绑定划词翻译、侧栏与对比窗口快捷键。", "Custom Hotkeys: Configure shortcuts in Settings → UI & Shortcuts.")
+        ])
+      );
+      wrap.appendChild(
+        makeCard(T("常见问题排查", "Troubleshooting FAQ"), [
+          T("Q：为什么选中中文没有自动弹窗？\nA：默认已将中文加入「禁用自动翻译源语言」（防母语误触）；若想中译英，可在设置里清空禁用列表或用快捷键/右键手动翻译，开启「第二目标语言」后会自动中英互译。", "Q: Why doesn't selecting my native language auto-popup? A: It's in the auto-skip list by default. Trigger manually or adjust Skip Languages in Settings."),
+          T("Q：为什么切换到 DeepL / ChatGPT 提示无法翻译？\nA：带 🗝️ 标记的引擎需要您自行在官网控制台申请 API 密钥；免费使用请保持「必应 / 火山网页 / 有道免费 / Google」等无徽标免密引擎。", "Q: Why do 🗝️ engines fail initially? A: They require an API key from their official console; free engines without 🗝️ work immediately."),
+          T("Q：为什么点击 PDF 某页无法划词？\nA：仅包含文本层的 PDF 支持划词；纯图片扫描版 PDF 需先进行 OCR。", "Q: Why can't some PDFs be selected? A: Only PDFs with a text layer can be selected; scanned image PDFs require OCR first.")
+        ])
+      );
+      return wrap;
+    };
+    const helpTabs = [
+      { id: "start", label: T("快速上手", "Quick Start"), build: buildStartTab },
+      { id: "features", label: T("功能与场景", "Features"), build: buildFeaturesTab },
+      { id: "faq", label: T("快捷键与问答", "Shortcuts & FAQ"), build: buildFaqTab }
+    ];
+    const tabBar = el("div", { class: "mzt-settings-tabs", role: "tablist" });
+    const contentHost = el("div", { class: "mzt-help-content" });
+    const btnMap = /* @__PURE__ */ new Map();
+    const switchTab = (tabId) => {
+      const target = helpTabs.find((t) => t.id === tabId) || helpTabs[0];
+      for (const [id, btn] of btnMap.entries()) {
+        const active = id === target.id;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+      }
+      contentHost.replaceChildren(target.build());
+      contentHost.scrollTop = 0;
+    };
+    for (const t of helpTabs) {
+      const b = el("button", {
+        type: "button",
+        class: "mzt-settings-tab",
+        role: "tab",
+        text: t.label,
+        on: { click: () => switchTab(t.id) }
+      });
+      btnMap.set(t.id, b);
+      tabBar.appendChild(b);
+    }
+    dlg.body.classList.add("mzt-help-body");
+    dlg.body.append(tabBar, contentHost);
+    switchTab(initialTab);
+    const openSetBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: () => {
+            openSettingsDialog({ initialTab: "services" });
+          }
+        }
+      },
+      svgIcon("settings", 13),
+      el("span", { text: T("打开设置中心", "Open Settings") })
+    );
+    const openTriggerBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: () => {
+            openSettingsDialog({ initialTab: "trigger" });
+          }
+        }
+      },
+      svgIcon("sparkle", 13),
+      el("span", { text: T("选择划词方式", "Trigger Modes") })
+    );
+    const doneBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-primary",
+      text: isFirstInstall ? T("我知道了，开始使用", "Got it, let's start") : T("关闭", "Close"),
+      on: {
+        click: () => {
+          void rt?.markOnboardingSeen?.();
+          dlg.close(true);
+        }
+      }
+    });
+    dlg.foot.classList.add("mzt-settings-foot");
+    dlg.foot.append(
+      el("div", { class: "mzt-row", style: { gap: "6px" } }, openSetBtn, openTriggerBtn),
+      doneBtn
+    );
+    return dlg;
+  };
+  let activeSponsorNudgeEl = null;
+  const closeSponsorNudge = () => {
+    if (activeSponsorNudgeEl) {
+      try {
+        activeSponsorNudgeEl.remove();
+      } catch {
+      }
+      activeSponsorNudgeEl = null;
+    }
+  };
+  const openSponsorNudge = ({ translationCount = 0 } = {}) => {
+    if (disposed || typeof document === "undefined" || !document.body) return null;
+    if (hasHighOverlayOpen()) return null;
+    closeSponsorNudge();
+    void rt?.markSponsorPromptAction?.("shown");
+    const zh = isZh();
+    const T = (c, e) => zh ? c : e;
+    const countText = translationCount > 0 ? String(translationCount) : "35+";
+    const layer = el("div", {
+      class: "mzt-sponsor-nudge-layer",
+      dataset: { plugin: "morz-translate", morzOverlay: "true" },
+      style: { zIndex: String(NUDGE_LAYER_Z_INDEX) }
+    });
+    const card = el("div", {
+      class: "mzt-sponsor-nudge",
+      role: "dialog",
+      aria: { modal: "false", label: T("支持墨译", "Support InkTrans") }
+    });
+    const closeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-icon-btn",
+        title: T("关闭", "Close"),
+        aria: { label: T("关闭", "Close") },
+        on: {
+          click: () => {
+            void rt?.markSponsorPromptAction?.("snooze");
+            closeSponsorNudge();
+          }
+        }
+      },
+      svgIcon("close", 13)
+    );
+    const head = el(
+      "div",
+      { class: "mzt-nudge-head" },
+      el(
+        "div",
+        { class: "mzt-row", style: { gap: "6px" } },
+        makeDialogSvg("coffee", 14),
+        el("strong", { text: T("墨译 · 一点小小陪伴", "Enjoying InkTrans?") })
+      ),
+      closeBtn
+    );
+    const desc = el("div", {
+      class: "mzt-nudge-desc",
+      text: T(
+        `墨译已陪你完成 ${countText} 次翻译，完全免费开源、无广告。如果它帮你省下了时间，愿意请作者喝杯咖啡吗？`,
+        `InkTrans has helped with ${countText} translations — free, open-source, and ad-free. Would you like to buy the author a coffee?`
+      )
+    });
+    const coffeeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-primary",
+        on: {
+          click: () => {
+            void rt?.markSponsorPromptAction?.("support");
+            closeSponsorNudge();
+            openSupportDialog2();
+          }
+        }
+      },
+      makeDialogSvg("coffee", 13),
+      el("span", { text: T("请喝杯咖啡", "Buy a coffee") })
+    );
+    const laterBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: T("以后再说", "Later"),
+      on: {
+        click: () => {
+          void rt?.markSponsorPromptAction?.("snooze");
+          closeSponsorNudge();
+        }
+      }
+    });
+    const neverBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: T("不再提示", "Don't ask again"),
+      on: {
+        click: () => {
+          void rt?.markSponsorPromptAction?.("dismiss");
+          closeSponsorNudge();
+        }
+      }
+    });
+    const foot = el("div", { class: "mzt-nudge-actions" }, coffeeBtn, laterBtn, neverBtn);
+    card.append(head, desc, foot);
+    layer.appendChild(card);
+    document.body.appendChild(layer);
+    activeSponsorNudgeEl = layer;
+    return {
+      element: card,
+      close: closeSponsorNudge
+    };
+  };
+  const openWelcomeNudge = () => {
+    if (disposed || typeof document === "undefined" || !document.body) return null;
+    if (hasHighOverlayOpen()) return null;
+    closeSponsorNudge();
+    const zh = isZh();
+    const T = (c, e) => zh ? c : e;
+    const layer = el("div", {
+      class: "mzt-sponsor-nudge-layer",
+      dataset: { plugin: "morz-translate", morzOverlay: "true" },
+      style: { zIndex: String(NUDGE_LAYER_Z_INDEX) }
+    });
+    const card = el("div", {
+      class: "mzt-sponsor-nudge mzt-welcome-nudge",
+      role: "dialog",
+      aria: { modal: "false", label: T("欢迎使用墨译", "Welcome to InkTrans") }
+    });
+    const markSeenAndClose = () => {
+      void rt?.markOnboardingSeen?.();
+      closeSponsorNudge();
+    };
+    const closeBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-icon-btn",
+        title: T("关闭", "Close"),
+        aria: { label: T("关闭", "Close") },
+        on: { click: markSeenAndClose }
+      },
+      svgIcon("close", 13)
+    );
+    const head = el(
+      "div",
+      { class: "mzt-nudge-head" },
+      el(
+        "div",
+        { class: "mzt-row", style: { gap: "6px" } },
+        svgIcon("languages", 14),
+        el("strong", { text: T("欢迎使用墨译 · InkTrans", "Welcome to InkTrans") })
+      ),
+      closeBtn
+    );
+    const desc = el("div", {
+      class: "mzt-nudge-desc",
+      text: T(
+        "已内置 11 款免密钥引擎（默认必应），无需配置 API 密钥即可直接在正文、表格、PDF 与 TXT 中划词翻译！也可按习惯切换为「悬浮图标」或「修饰键」无打扰触发。",
+        "Includes 11 built-in keyless engines (Bing by default) — select text in notes, tables, PDFs, or TXT to translate immediately with zero API setup!"
+      )
+    });
+    const guideBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-primary",
+        on: {
+          click: () => {
+            markSeenAndClose();
+            openHelpDialog({ initialTab: "start", isFirstInstall: true });
+          }
+        }
+      },
+      svgIcon("help", 13),
+      el("span", { text: T("查看使用帮助", "Quick Start Guide") })
+    );
+    const triggerBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        text: T("划词方式", "Trigger Mode"),
+        on: {
+          click: () => {
+            markSeenAndClose();
+            openSettingsDialog({ initialTab: "trigger" });
+          }
+        }
+      }
+    );
+    const okBtn = el("button", {
+      type: "button",
+      class: "mzt-btn mzt-ghost",
+      text: T("知道了", "Got it"),
+      on: { click: markSeenAndClose }
+    });
+    const foot = el("div", { class: "mzt-nudge-actions" }, guideBtn, triggerBtn, okBtn);
+    card.append(head, desc, foot);
+    layer.appendChild(card);
+    document.body.appendChild(layer);
+    activeSponsorNudgeEl = layer;
+    return {
+      element: card,
+      close: markSeenAndClose
+    };
+  };
+  const openSettingsDialog = ({ initialTab = "services" } = {}) => {
+    return openInkTransSettingsDialog({
+      ctx,
+      rt,
+      i18n,
+      services,
+      createFloatingCard,
+      openConfirmDialog,
+      openKeyManager,
+      openCustomGptRenamer,
+      openHelpDialog,
+      openSupportDialog: openSupportDialog2,
+      openNativeSettings: actions.openNativeSettings,
+      initialTab
+    });
+  };
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    closeSponsorNudge();
     for (const qp of [...activeQuickPicks]) {
       try {
         qp.close?.();
@@ -24729,6 +27677,13 @@ ${warnings.join("\n")}`,
     openDocTranslateProgress,
     openSupportDialog: openSupportDialog2,
     openSupport: openSupportDialog2,
+    openHelpDialog,
+    openHelp: openHelpDialog,
+    openSettingsDialog,
+    openConfirmDialog,
+    openSponsorNudge,
+    openWelcomeNudge,
+    closeSponsorNudge,
     dispose
   };
 }
@@ -24780,18 +27735,18 @@ function isPluginUiNode(target) {
   if (!target || typeof target.closest !== "function") return false;
   return Boolean(
     target.closest(
-      ".mzt-popup, .mzt-popup-layer .mzt-popup, .mzt-panel, .mzt-standalone, .mzt-dialog-card, .mzt-dialog-layer .mzt-dialog-card"
+      ".mzt-popup, .mzt-popup-layer .mzt-popup, .mzt-trigger-btn, .mzt-trigger-layer, .mzt-panel, .mzt-standalone, .mzt-dialog-card, .mzt-dialog-layer .mzt-dialog-card, .mzt-toast-layer, .mzt-sponsor-nudge"
     )
   );
 }
 function isInputControlNode(target) {
   if (!target || typeof target.closest !== "function") return false;
   if (target.closest(
-    ".modal, .modal-backdrop, .palette-backdrop, .cm-panels, .md-table-wrap, input, textarea, select"
+    ".modal, .modal-backdrop, .palette-backdrop, .cm-panels, .md-table-tools, .md-table-toolbar, input, textarea, select"
   )) {
     return true;
   }
-  if (target.isContentEditable && !target.closest(".cm-editor")) {
+  if (target.isContentEditable && !target.closest(".cm-editor, .md-table-wrap")) {
     return true;
   }
   return false;
@@ -24801,9 +27756,11 @@ function isNonTranslatableWidgetTarget(target) {
   const elNode = target.nodeType === 1 ? target : target.parentElement;
   if (!elNode || typeof elNode.closest !== "function") return false;
   if (elNode.closest(".md-image-caption, .md-image-caption-input, .md-math-source")) return false;
+  if (elNode.closest(".pdf-text-layer")) return false;
+  if (elNode.tagName === "CANVAS" && elNode.closest(".pdf-viewer, .pdf-page, .pdf-pages")) return false;
   return Boolean(
     elNode.closest(
-      "img, video, audio, canvas, .md-image, .md-image-figure, .md-embed-image, .md-image-tools, .md-image-resize, .md-image-gallery, .md-image-gallery-cell, .md-image-gallery-tools, .md-embed-wrap, .md-embed-block, .md-mermaid, .mermaid, .md-math-block, .md-math-inline, .md-math-edit-toggle, .md-math-source-toggle, .md-hr-widget, .md-code-header, .md-table-tools, .md-link-open"
+      "img, video, audio, canvas, .md-image, .md-image-figure, .md-embed-image, .md-image-tools, .md-image-resize, .md-image-gallery, .md-image-gallery-cell, .md-image-gallery-tools, .md-embed-wrap, .md-embed-block, .md-mermaid, .mermaid, .md-math-block, .md-math-inline, .md-math-edit-toggle, .md-math-source-toggle, .md-hr-widget, .md-code-header, .md-table-tools, .md-table-toolbar, .md-table-grip, .md-table-add, .md-link-open, .pdf-toolbar, .pdf-outline, .attachment-head, .attachment-actions, .docx-outline"
     )
   );
 }
@@ -24813,10 +27770,193 @@ function isSelectionNodeAllowedForDomFallback(node) {
   if (!el2 || typeof el2.closest !== "function") return false;
   if (isPluginUiNode(el2)) return false;
   if (isNonTranslatableWidgetTarget(el2)) return false;
-  if (el2.closest(".modal, .modal-backdrop, .palette-backdrop, .statusbar, .right-panel, input, textarea, select")) {
+  if (el2.closest(
+    ".modal, .modal-backdrop, .palette-backdrop, .statusbar, .right-panel, .sidebar, .titlebar, .tab-bar, .pdf-toolbar, .pdf-outline, .attachment-head, .attachment-actions, .docx-outline, .md-table-tools, .md-table-toolbar, input, textarea, select"
+  )) {
     return false;
   }
   return true;
+}
+function detectDomSourceKind(node, docPath = "") {
+  const elNode = node ? node.nodeType === 1 ? node : node.parentElement : null;
+  if (elNode && typeof elNode.closest === "function") {
+    if (elNode.closest(".pdf-text-layer, .pdf-viewer, .pdf-page, .attachment-view.is-pdf")) {
+      return "pdf";
+    }
+    if (elNode.closest(".md-table-wrap")) {
+      return "table";
+    }
+    if (elNode.closest(".docx-preview-host")) {
+      return "docx";
+    }
+    if (elNode.closest(".sheet-preview-host")) {
+      return "sheet";
+    }
+    if (elNode.closest(".html-preview-host")) {
+      return "html";
+    }
+  }
+  const p = String(docPath || "").trim().toLowerCase();
+  if (/\.(pdf)$/i.test(p)) return "pdf";
+  if (/\.(txt|text|log)$/i.test(p)) return "txt";
+  return "markdown";
+}
+function extractPdfSelectionText(sel, range) {
+  if (!sel || !range || typeof document === "undefined") return "";
+  try {
+    const ancestor = range.commonAncestorContainer;
+    const ancestorEl = ancestor?.nodeType === 1 ? ancestor : ancestor?.parentElement;
+    if (!ancestorEl || !ancestorEl.closest?.(".pdf-text-layer, .pdf-pages, .pdf-viewer")) {
+      return "";
+    }
+    const walker = document.createTreeWalker(
+      ancestor.nodeType === 1 ? ancestor : ancestor.parentElement || ancestor,
+      4
+      // NodeFilter.SHOW_TEXT
+    );
+    const fragments = [];
+    let node = walker.nextNode();
+    while (node) {
+      const parentEl = node.parentElement;
+      if (parentEl?.closest?.(".pdf-text-layer")) {
+        const intersects = typeof range.intersectsNode === "function" ? range.intersectsNode(node) : true;
+        if (intersects) {
+          const full = node.nodeValue || "";
+          const start = node === range.startContainer ? Math.max(0, range.startOffset) : 0;
+          const end = node === range.endContainer ? Math.min(full.length, range.endOffset) : full.length;
+          const piece = full.slice(start, end);
+          if (piece) {
+            const subRange = document.createRange();
+            subRange.setStart(node, start);
+            subRange.setEnd(node, end);
+            const r = subRange.getBoundingClientRect();
+            if (r && (r.width > 0 || r.height > 0)) {
+              const pageEl = parentEl.closest(".pdf-page") || parentEl.closest(".pdf-text-layer");
+              fragments.push({
+                text: piece,
+                left: r.left,
+                right: r.right,
+                top: r.top,
+                bottom: r.bottom,
+                height: Math.max(6, r.height),
+                centerY: (r.top + r.bottom) / 2,
+                pageEl
+              });
+            }
+          }
+        }
+      }
+      node = walker.nextNode();
+    }
+    if (fragments.length === 0) return "";
+    const pageGroups = [];
+    const pageMap = /* @__PURE__ */ new Map();
+    for (const f of fragments) {
+      const key = f.pageEl || "__single__";
+      let arr = pageMap.get(key);
+      if (!arr) {
+        arr = [];
+        pageMap.set(key, arr);
+        pageGroups.push({ pageEl: f.pageEl, items: arr });
+      }
+      arr.push(f);
+    }
+    const renderColumnLines = (items) => {
+      if (!items.length) return "";
+      const sorted = [...items].sort((a, b) => a.top - b.top || a.left - b.left);
+      const lines = [];
+      for (const frag of sorted) {
+        let targetLine = null;
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const line = lines[i];
+          const tol = Math.min(frag.height, line.height) * 0.55;
+          if (Math.abs(frag.centerY - line.centerY) <= tol) {
+            targetLine = line;
+            break;
+          }
+          if (frag.top - line.bottom > frag.height * 2) break;
+        }
+        if (!targetLine) {
+          lines.push({
+            top: frag.top,
+            bottom: frag.bottom,
+            height: frag.height,
+            centerY: frag.centerY,
+            left: frag.left,
+            right: frag.right,
+            frags: [frag]
+          });
+        } else {
+          targetLine.frags.push(frag);
+          targetLine.top = Math.min(targetLine.top, frag.top);
+          targetLine.bottom = Math.max(targetLine.bottom, frag.bottom);
+          targetLine.left = Math.min(targetLine.left, frag.left);
+          targetLine.right = Math.max(targetLine.right, frag.right);
+          targetLine.height = Math.max(targetLine.height, frag.height);
+          targetLine.centerY = (targetLine.top + targetLine.bottom) / 2;
+        }
+      }
+      lines.sort((a, b) => a.top - b.top);
+      const heights = lines.map((l) => l.height).sort((a, b) => a - b);
+      const medianH = heights[Math.floor(heights.length / 2)] || 12;
+      const lineStrings = [];
+      for (const line of lines) {
+        line.frags.sort((a, b) => a.left - b.left);
+        let text = "";
+        let prev = null;
+        for (const f of line.frags) {
+          if (prev) {
+            const gap = f.left - prev.right;
+            const charW = Math.max(3, (f.right - f.left) / Math.max(1, f.text.length));
+            const needsSpace = gap > Math.min(charW * 0.22, f.height * 0.16) && !/\s$/.test(text) && !/^\s/.test(f.text) && !(/[\u4e00-\u9fff\u3040-\u30ff]$/.test(text) && /^[\u4e00-\u9fff\u3040-\u30ff]/.test(f.text));
+            if (needsSpace) text += " ";
+          }
+          text += f.text;
+          prev = f;
+        }
+        lineStrings.push({ line, text: text.trim() });
+      }
+      let out = "";
+      for (let i = 0; i < lineStrings.length; i++) {
+        const cur = lineStrings[i];
+        if (!cur.text) continue;
+        if (out) {
+          const prev = lineStrings[i - 1];
+          const vGap = cur.line.top - prev.line.bottom;
+          const isParaBreak = vGap > medianH * 0.72;
+          out += isParaBreak ? "\n\n" : "\n";
+        }
+        out += cur.text;
+      }
+      return out;
+    };
+    const pageTexts = [];
+    for (const grp of pageGroups) {
+      const items = grp.items;
+      const pageRect = grp.pageEl?.getBoundingClientRect?.();
+      if (items.length >= 6 && pageRect && pageRect.width > 260) {
+        const midX = pageRect.left + pageRect.width / 2;
+        const leftCol = [];
+        const rightCol = [];
+        let crossesMid = 0;
+        for (const f of items) {
+          if (f.right <= midX + 6) leftCol.push(f);
+          else if (f.left >= midX - 6) rightCol.push(f);
+          else crossesMid++;
+        }
+        if (leftCol.length >= 2 && rightCol.length >= 2 && crossesMid === 0) {
+          const leftText = renderColumnLines(leftCol);
+          const rightText = renderColumnLines(rightCol);
+          pageTexts.push([leftText, rightText].filter(Boolean).join("\n\n"));
+          continue;
+        }
+      }
+      pageTexts.push(renderColumnLines(items));
+    }
+    return pageTexts.filter(Boolean).join("\n\n");
+  } catch {
+    return "";
+  }
 }
 function extractFileTreePath(target) {
   if (typeof target === "string") return target.trim();
@@ -24826,7 +27966,7 @@ function extractFileTreePath(target) {
   return "";
 }
 function isMarkdownFilePath(filePath) {
-  return typeof filePath === "string" && /\.md$/i.test(filePath.trim());
+  return typeof filePath === "string" && /\.(md|markdown|mdown|mkd|txt|text)$/i.test(filePath.trim());
 }
 function shortLangSuffix2(langCode) {
   const norm = safeCall(() => normalizeLangCode(langCode || "zh-Hans"), "zh-Hans");
@@ -24918,7 +28058,11 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
   let lastEditorKeyClearTs = 0;
   let lastPointerPos = null;
   let ctrlHeld = false;
+  let altHeld = false;
+  let shiftHeld = false;
   let concatLatched = false;
+  let triggerModLatched = false;
+  let modifierTapState = null;
   let debounceTimer = null;
   let pendingView = null;
   let lastAutoSelectionKey = "";
@@ -24951,12 +28095,10 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     return out;
   };
   const notify4 = (msg, kind = "info", timeout) => {
-    safeCall(
-      () => ctx?.ui?.notice?.(msg, {
-        kind,
-        timeout: timeout !== void 0 ? timeout : kind === "error" ? 5500 : 3200
-      })
-    );
+    notifyPlugin(ctx, msg, {
+      kind,
+      timeout: timeout !== void 0 ? timeout : kind === "error" ? 5500 : 3200
+    });
   };
   const addDisposer = (fn) => {
     if (typeof fn === "function") {
@@ -25054,7 +28196,9 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
   };
   const hideUnpinnedPopup = () => {
     const p = ui?.popup;
-    if (!p || isPopupPinned()) return;
+    if (!p) return;
+    safeCall(() => p.hideTriggerIcon?.());
+    if (isPopupPinned()) return;
     if (typeof p.hideIfUnpinned === "function") {
       safeCall(() => p.hideIfUnpinned());
     } else if (typeof p.hide === "function") {
@@ -25066,6 +28210,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
   const showPopup = (rect, task) => {
     const p = ui?.popup;
     if (!p) return;
+    safeCall(() => p.hideTriggerIcon?.());
     const anchor = rect || getFallbackAnchorRect();
     if (typeof p.show === "function") {
       safeCall(() => p.show(anchor, task));
@@ -25099,11 +28244,12 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     if (!isSelectionNodeAllowedForDomFallback(sel.anchorNode) || !isSelectionNodeAllowedForDomFallback(sel.focusNode)) {
       return null;
     }
-    const text = String(sel.toString() || "");
-    if (!text.trim()) return null;
+    const docPath = safeCall(() => ctx?.active?.path?.(), "") || "";
+    const sourceKind = detectDomSourceKind(sel.anchorNode || sel.focusNode, docPath);
+    let range = null;
     let rect = null;
     try {
-      const range = sel.getRangeAt(0);
+      range = sel.getRangeAt(0);
       const r = range.getBoundingClientRect();
       if (r && (r.width > 0 || r.height > 0 || r.top > 0 || r.bottom > 0)) {
         rect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
@@ -25121,9 +28267,18 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
         }
       }
     } catch {
+      range = null;
       rect = null;
     }
-    return { text, rect: rect || getFallbackAnchorRect() };
+    let text = "";
+    if (sourceKind === "pdf" && rt?.settings?.enablePdfAdapter !== false && range) {
+      text = extractPdfSelectionText(sel, range);
+    }
+    if (!text || !text.trim()) {
+      text = String(sel.toString() || "");
+    }
+    if (!text.trim()) return null;
+    return { text, rect: rect || getFallbackAnchorRect(), sourceKind };
   };
   const computeRectForRange = (view, range) => {
     if (view && typeof view.coordsAtPos === "function" && range && typeof range.from === "number") {
@@ -25200,7 +28355,8 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
           text: rawText,
           range,
           rect: computeRectForRange(activeView, range),
-          fromDom: false
+          fromDom: false,
+          sourceKind: detectDomSourceKind(null, docPath)
         };
       }
     }
@@ -25219,7 +28375,8 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
           text: rawText,
           range,
           rect: computeRectForRange(activeView, range),
-          fromDom: false
+          fromDom: false,
+          sourceKind: detectDomSourceKind(null, docPath)
         };
       }
     }
@@ -25229,10 +28386,11 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
         text: domInfo.text,
         range: null,
         rect: domInfo.rect,
-        fromDom: true
+        fromDom: true,
+        sourceKind: domInfo.sourceKind || detectDomSourceKind(null, docPath)
       };
     }
-    return { text: "", range: null, rect: null, fromDom: false };
+    return { text: "", range: null, rect: null, fromDom: false, sourceKind: detectDomSourceKind(null, docPath) };
   };
   const buildDocContext = (range) => {
     if (!rt?.settings?.attachDocContext) return null;
@@ -25260,24 +28418,39 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     let text = typeof opts.text === "string" ? opts.text : "";
     let range = opts.range ?? null;
     let rect = opts.rect ?? null;
+    let sourceKind = opts.sourceKind || "";
     if (!text) {
       if (isAttachmentView()) {
-        if (!isAuto) {
-          notify4(
-            L3(
-              "msg.attachmentGuard",
-              "当前为附件/PDF 预览，可在独立翻译视图中粘贴翻译",
-              "Attachment/PDF preview does not support direct selection. Paste text into the Standalone Translate view."
-            ),
-            "info"
-          );
+        const pdfAdapterOn = rt?.settings?.enablePdfAdapter !== false;
+        const domSel = pdfAdapterOn ? getDomSelectionInfo() : null;
+        if (domSel && domSel.text) {
+          text = domSel.text;
+          rect = rect || domSel.rect;
+          sourceKind = sourceKind || domSel.sourceKind || "pdf";
+        } else {
+          if (!isAuto) {
+            notify4(
+              L3(
+                "msg.attachmentGuard",
+                "当前附件未选中可提取文字（纯图片/扫描 PDF 需先 OCR），也可在独立翻译视图中粘贴翻译",
+                "No selectable text in attachment/PDF preview. You can also paste text into the Standalone Translate view."
+              ),
+              "info"
+            );
+          }
+          return null;
         }
-        return null;
+      } else {
+        const sel = getSelectedTextAndRange(opts.view || null);
+        text = sel.text;
+        range = range || sel.range;
+        rect = rect || sel.rect;
+        sourceKind = sourceKind || sel.sourceKind || "markdown";
       }
-      const sel = getSelectedTextAndRange(opts.view || null);
-      text = sel.text;
-      range = range || sel.range;
-      rect = rect || sel.rect;
+    }
+    if (!sourceKind) {
+      const docPath = range?.docPath || safeCall(() => ctx?.active?.path?.(), "") || "";
+      sourceKind = detectDomSourceKind(null, docPath);
     }
     const cleaned = normalizeText(text, { splitChar: rt?.settings?.splitChar });
     if (!cleaned) {
@@ -25311,6 +28484,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     const docContext = opts.docContext !== void 0 ? opts.docContext : buildDocContext(range);
     const taskPromise = rt.startTask({
       text,
+      sourceKind,
       from: opts.from,
       to: opts.to,
       service: opts.service,
@@ -25340,8 +28514,25 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     }
     return finishedTask;
   };
+  const matchesTriggerModifierEvent = (event, modName) => {
+    const m = String(modName || "alt").toLowerCase();
+    if (m === "ctrl") return Boolean(ctrlHeld || event?.ctrlKey || event?.metaKey);
+    if (m === "shift") return Boolean(shiftHeld || event?.shiftKey);
+    return Boolean(altHeld || event?.altKey);
+  };
+  const matchesTriggerModifierKey = (key, modName) => {
+    const k = String(key || "");
+    const m = String(modName || "alt").toLowerCase();
+    if (m === "ctrl") return k === "Control" || k === "Meta";
+    if (m === "shift") return k === "Shift";
+    return k === "Alt" || k === "AltGraph";
+  };
   const latchConcatModifier = (event) => {
-    if (rt?.settings?.concatKey && (ctrlHeld || event?.ctrlKey || event?.metaKey)) {
+    const cfg = rt?.settings || {};
+    if (cfg.selectionTriggerMode === "modifier" && (cfg.triggerModifier || "alt") === "ctrl") {
+      if (!ui?.popup?.isVisible?.()) return;
+    }
+    if (cfg.concatKey && (ctrlHeld || event?.ctrlKey || event?.metaKey)) {
       concatLatched = true;
     }
   };
@@ -25351,6 +28542,8 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     pendingPointerSelection = false;
     lastAutoSelectionKey = "";
     concatLatched = false;
+    triggerModLatched = false;
+    safeCall(() => ui?.popup?.hideTriggerIcon?.());
     if (closePopup) {
       hideUnpinnedPopup();
     }
@@ -25394,47 +28587,95 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     if (isReadingMode()) return true;
     return view.hasFocus !== false;
   };
-  const runDebouncedAutoSelection = (view, { fromDom = false, domRect = null, concatOverride = false } = {}) => {
+  const runDebouncedAutoSelection = (view, { fromDom = false, domRect = null, domSourceKind = "", concatOverride = false, triggerModOverride = false } = {}) => {
     debounceTimer = null;
-    if (disposed || pointerDown || isAttachmentView()) return;
+    if (disposed || pointerDown) return;
+    const cfg = rt?.settings || {};
+    if (isAttachmentView() && (!fromDom || cfg.enablePdfAdapter === false)) return;
     if (view?.dom?.classList?.contains?.("morz-image-selected")) {
       onSelectionCleared({ closePopup: false });
       return;
     }
+    const triggerMode = cfg.selectionTriggerMode || "auto";
+    if (triggerMode === "manual") {
+      return;
+    }
+    const modSatisfied = Boolean(
+      triggerModOverride || triggerModLatched || matchesTriggerModifierEvent(null, cfg.triggerModifier || "alt")
+    );
+    triggerModLatched = false;
+    if (triggerMode === "modifier" && !modSatisfied) {
+      return;
+    }
     const sel = fromDom ? getSelectedTextAndRange(null) : getSelectedTextAndRange(view);
-    const cleaned = normalizeText(sel.text, { splitChar: rt?.settings?.splitChar });
+    const cleaned = normalizeText(sel.text, { splitChar: cfg.splitChar });
     if (!cleaned) {
       onSelectionCleared({ closePopup: false });
       return;
     }
-    const contentClass = classifySelectionContent(sel.text, { splitChar: rt?.settings?.splitChar });
+    const contentClass = classifySelectionContent(sel.text, { splitChar: cfg.splitChar });
     if (!contentClass.translatable) {
       onSelectionCleared({ closePopup: false });
       return;
     }
-    const selKey = sel.range ? `${sel.range.docPath}:${sel.range.from}:${sel.range.to}:${cleaned}` : `dom:${cleaned}`;
+    const sourceKind = domSourceKind || sel.sourceKind || "markdown";
+    const selKey = sel.range ? `${sel.range.docPath}:${sel.range.from}:${sel.range.to}:${cleaned}` : `dom:${sourceKind}:${cleaned}`;
+    const isCtrlTriggerConflict = triggerMode === "modifier" && (cfg.triggerModifier || "alt") === "ctrl" && !ui?.popup?.isVisible?.();
     const shouldConcat = Boolean(
-      rt?.concatMode || rt?.settings?.concatKey && (concatLatched || concatOverride || ctrlHeld)
+      rt?.concatMode || !isCtrlTriggerConflict && cfg.concatKey && (concatLatched || concatOverride || ctrlHeld)
     );
     concatLatched = false;
     if (!shouldConcat && selKey === lastAutoSelectionKey) {
       return;
     }
     lastAutoSelectionKey = selKey;
+    const anchorRect = sel.rect || domRect;
+    if (triggerMode === "icon" && cfg.enablePopup !== false && typeof ui?.popup?.showTriggerIcon === "function") {
+      const disabledStr = String(cfg.disabledLanguages || "").trim();
+      if (disabledStr) {
+        const srcLang = normalizeLangCode(cfg.sourceLanguage || "auto");
+        const langToCheck = srcLang !== "auto" ? srcLang : guessLanguage(cleaned);
+        if (langToCheck && matchesDisabledLang(langToCheck, disabledStr)) {
+          return;
+        }
+      }
+      ui.popup.showTriggerIcon({
+        anchorRect,
+        behavior: cfg.triggerIconBehavior || "hover",
+        onActivate: () => {
+          void translateSelection({
+            text: sel.text,
+            range: sel.range,
+            rect: anchorRect,
+            sourceKind,
+            view,
+            auto: false,
+            forcePopup: true,
+            concat: shouldConcat,
+            origin: "trigger-icon"
+          }).catch(() => {
+          });
+        }
+      });
+      return;
+    }
     void translateSelection({
       text: sel.text,
       range: sel.range,
-      rect: sel.rect || domRect,
+      rect: anchorRect,
+      sourceKind,
       view,
-      auto: true,
+      auto: triggerMode !== "modifier",
+      forcePopup: triggerMode === "modifier" ? cfg.enablePopup !== false : void 0,
       concat: shouldConcat,
-      origin: "selection"
+      origin: triggerMode === "modifier" ? "modifier-selection" : "selection"
     }).catch(() => {
     });
   };
   const scheduleAutoSelection = (view, opts = {}) => {
     cancelPendingDebounce();
-    if (disposed || isAttachmentView()) return;
+    if (disposed) return;
+    if (isAttachmentView() && (!opts.fromDom || rt?.settings?.enablePdfAdapter === false)) return;
     debounceTimer = setTimer(() => {
       runDebouncedAutoSelection(view, opts);
     }, SELECTION_DEBOUNCE_MS);
@@ -26133,6 +29374,16 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     }
     return null;
   };
+  const openHelp = () => {
+    const fn = actions?.openHelp || actions?.onOpenHelp;
+    if (typeof fn === "function") {
+      return fn();
+    }
+    if (typeof ui?.dialogs?.openHelpDialog === "function") {
+      return ui.dialogs.openHelpDialog();
+    }
+    return null;
+  };
   const openQuickActions = () => {
     if (typeof ui?.dialogs?.openActionQuickPick === "function") {
       return ui.dialogs.openActionQuickPick();
@@ -26338,11 +29589,11 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     const doc = typeof globalThis.document !== "undefined" ? globalThis.document : null;
     const isEditorContentFocus = (target) => {
       const elNode = target && target.nodeType === 1 ? target : target?.parentElement || null;
-      if (elNode && typeof elNode.closest === "function" && elNode.closest(".cm-content")) {
+      if (elNode && typeof elNode.closest === "function" && elNode.closest(".cm-content, .md-table-wrap")) {
         return true;
       }
       const activeEl = doc?.activeElement;
-      if (activeEl && typeof activeEl.closest === "function" && activeEl.closest(".cm-content")) {
+      if (activeEl && typeof activeEl.closest === "function" && activeEl.closest(".cm-content, .md-table-wrap")) {
         return true;
       }
       return false;
@@ -26371,13 +29622,17 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       lastOutsidePointerTs = Date.now();
       pendingPointerSelection = false;
       cancelPendingDebounce();
+      safeCall(() => ui?.popup?.hideTriggerIcon?.());
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
         lastPointerPos = { x: e.clientX, y: e.clientY };
       }
-      if (e.ctrlKey || e.metaKey) {
-        ctrlHeld = true;
+      ctrlHeld = Boolean(e.ctrlKey || e.metaKey);
+      altHeld = Boolean(e.altKey);
+      shiftHeld = Boolean(e.shiftKey);
+      if (ctrlHeld) {
         latchConcatModifier(e);
       }
+      if (modifierTapState) modifierTapState.dirty = true;
     };
     const handlePointerUp = (e, isMouseFallback = false) => {
       if (disposed) return;
@@ -26405,38 +29660,64 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
         lastPointerPos = { x: e.clientX, y: e.clientY };
       }
-      if (isAttachmentView()) {
+      const cfg = rt?.settings || {};
+      const inAttachment = isAttachmentView();
+      if (inAttachment && cfg.enablePdfAdapter === false) {
         pendingPointerSelection = false;
         return;
       }
-      const modifierAtUp = Boolean(rt?.settings?.concatKey && (ctrlHeld || e.ctrlKey || e.metaKey));
+      ctrlHeld = Boolean(e.ctrlKey || e.metaKey);
+      altHeld = Boolean(e.altKey);
+      shiftHeld = Boolean(e.shiftKey);
+      const triggerModAtUp = matchesTriggerModifierEvent(e, cfg.triggerModifier || "alt");
+      if (triggerModAtUp) {
+        triggerModLatched = true;
+      }
+      const isCtrlTriggerConflict = cfg.selectionTriggerMode === "modifier" && (cfg.triggerModifier || "alt") === "ctrl" && !ui?.popup?.isVisible?.();
+      const modifierAtUp = Boolean(
+        !isCtrlTriggerConflict && cfg.concatKey && (ctrlHeld || e.ctrlKey || e.metaKey)
+      );
       if (modifierAtUp) {
         concatLatched = true;
       }
-      if (pendingPointerSelection) {
+      if (pendingPointerSelection && !inAttachment) {
         pendingPointerSelection = false;
         const targetView = pendingView || getFocusedViewEntry()?.view || null;
         const main = targetView?.state?.selection?.main;
         if (main && (main.empty || main.from === main.to)) {
+          const domFallback = getDomSelectionInfo();
+          if (domFallback && domFallback.text) {
+            scheduleAutoSelection(null, {
+              fromDom: true,
+              domRect: domFallback.rect,
+              domSourceKind: domFallback.sourceKind,
+              concatOverride: modifierAtUp,
+              triggerModOverride: triggerModAtUp
+            });
+            return;
+          }
           onSelectionCleared({ closePopup: !isInteractingWithPopup() });
           return;
         }
-        scheduleAutoSelection(targetView, { concatOverride: modifierAtUp });
+        scheduleAutoSelection(targetView, {
+          concatOverride: modifierAtUp,
+          triggerModOverride: triggerModAtUp
+        });
         return;
       }
-      if (isReadingMode() || !cmExtensionInstalled) {
-        const domInfo = getDomSelectionInfo();
-        if (domInfo && domInfo.text) {
-          scheduleAutoSelection(null, {
-            fromDom: true,
-            domRect: domInfo.rect,
-            concatOverride: modifierAtUp
-          });
-        } else if (hadPointerDown) {
-          const sel = getSelectedTextAndRange();
-          if (!sel.text) {
-            onSelectionCleared({ closePopup: !isInteractingWithPopup() });
-          }
+      const domInfo = getDomSelectionInfo();
+      if (domInfo && domInfo.text) {
+        scheduleAutoSelection(null, {
+          fromDom: true,
+          domRect: domInfo.rect,
+          domSourceKind: domInfo.sourceKind,
+          concatOverride: modifierAtUp,
+          triggerModOverride: triggerModAtUp
+        });
+      } else if (hadPointerDown) {
+        const sel = inAttachment ? { text: "" } : getSelectedTextAndRange();
+        if (!sel.text) {
+          onSelectionCleared({ closePopup: !isInteractingWithPopup() });
         }
       }
     };
@@ -26444,6 +29725,28 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       if (disposed) return;
       if (e.key === "Control" || e.key === "Meta" || e.ctrlKey || e.metaKey) {
         ctrlHeld = true;
+      }
+      if (e.key === "Alt" || e.key === "AltGraph" || e.altKey) {
+        altHeld = true;
+      }
+      if (e.key === "Shift" || e.shiftKey) {
+        shiftHeld = true;
+      }
+      const cfg = rt?.settings || {};
+      const triggerMod = cfg.triggerModifier || "alt";
+      if (cfg.selectionTriggerMode === "modifier") {
+        if (matchesTriggerModifierKey(e.key, triggerMod) && !e.repeat) {
+          const otherMods = triggerMod !== "ctrl" && (e.ctrlKey || e.metaKey) || triggerMod !== "alt" && e.altKey || triggerMod !== "shift" && e.shiftKey;
+          if (!otherMods && !pointerDown) {
+            modifierTapState = { mod: triggerMod, ts: Date.now(), dirty: false };
+          } else {
+            modifierTapState = null;
+          }
+        } else if (modifierTapState) {
+          modifierTapState.dirty = true;
+        }
+      } else {
+        modifierTapState = null;
       }
       handleConfiguredHotkeys(e);
       if (e.defaultPrevented) return;
@@ -26471,15 +29774,57 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       if (e.key === "Control" || e.key === "Meta" || !e.ctrlKey && !e.metaKey) {
         ctrlHeld = false;
       }
-      if ((isReadingMode() || !cmExtensionInstalled) && e.shiftKey && String(e.key || "").startsWith("Arrow")) {
+      if (e.key === "Alt" || e.key === "AltGraph" || !e.altKey) {
+        altHeld = false;
+      }
+      if (e.key === "Shift" || !e.shiftKey) {
+        shiftHeld = false;
+      }
+      const cfg = rt?.settings || {};
+      const triggerMod = cfg.triggerModifier || "alt";
+      if (cfg.selectionTriggerMode === "modifier" && modifierTapState && !modifierTapState.dirty && modifierTapState.mod === triggerMod && matchesTriggerModifierKey(e.key, triggerMod)) {
+        const tapElapsed = Date.now() - modifierTapState.ts;
+        modifierTapState = null;
+        if (tapElapsed <= 500 && !isPluginUiNode(e.target) && !isInputControlNode(e.target)) {
+          const sel = isAttachmentView() ? cfg.enablePdfAdapter !== false ? getDomSelectionInfo() : null : getSelectedTextAndRange();
+          if (sel && sel.text && sel.text.trim()) {
+            if (triggerMod === "alt") {
+              safeCall(() => e.preventDefault());
+            }
+            void translateSelection({
+              text: sel.text,
+              range: sel.range || null,
+              rect: sel.rect,
+              sourceKind: sel.sourceKind || "markdown",
+              auto: false,
+              forcePopup: cfg.enablePopup !== false,
+              origin: "modifier-tap"
+            }).catch(() => {
+            });
+            return;
+          }
+        }
+      } else if (matchesTriggerModifierKey(e.key, triggerMod)) {
+        modifierTapState = null;
+      }
+      if (e.shiftKey && String(e.key || "").startsWith("Arrow")) {
         const domInfo = getDomSelectionInfo();
         if (domInfo && domInfo.text) {
-          scheduleAutoSelection(null, { fromDom: true, domRect: domInfo.rect });
+          scheduleAutoSelection(null, {
+            fromDom: true,
+            domRect: domInfo.rect,
+            domSourceKind: domInfo.sourceKind,
+            triggerModOverride: matchesTriggerModifierEvent(e, triggerMod)
+          });
         }
       }
     };
     const resetStuckModifiers = () => {
       ctrlHeld = false;
+      altHeld = false;
+      shiftHeld = false;
+      triggerModLatched = false;
+      modifierTapState = null;
       pointerDown = false;
       pluginUiPointerDown = false;
       pendingPointerSelection = false;
@@ -26574,6 +29919,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
       notify4(L3("msg.cacheCleared", "已清空翻译缓存", "Translation cache cleared"), "success");
     });
     registerCommand("open-settings", "打开墨译设置", "Open InkTrans settings", () => openSettings());
+    registerCommand("open-help", "使用帮助与快速上手", "InkTrans Help & Quick Start", () => openHelp());
     registerCommand("open-support", "支持与赞助 ☕", "Support & Sponsor ☕", () => openSupport());
     const registerMenu = (spec) => {
       if (typeof ctx?.ui?.menu !== "function") return;
@@ -26669,7 +30015,11 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     cancelPendingDebounce();
     cancelDocumentTranslation();
     ctrlHeld = false;
+    altHeld = false;
+    shiftHeld = false;
     concatLatched = false;
+    triggerModLatched = false;
+    modifierTapState = null;
     pointerDown = false;
     pluginUiPointerDown = false;
     pendingPointerSelection = false;
@@ -26707,6 +30057,7 @@ function createEditorIntegration({ ctx, rt, services, i18n, ui, actions = {} } =
     openLanguagePicker,
     openHistoryPicker,
     openSettings,
+    openHelp,
     openSupport,
     openQuickActions,
     cancelDocumentTranslation,
@@ -26721,6 +30072,7 @@ var { createHttpClient: createHttpClient2 } = http_exports;
 var { buildSettingsSchema: buildSettingsSchema2 } = settings_exports;
 var { createRuntime: createRuntime2 } = runtime_exports;
 var { createEditorIntegration: createEditorIntegration2 } = integration_exports;
+var { disposeOverlays: disposeOverlays2, notifyPlugin: notifyPlugin2 } = overlay_exports;
 var activeSession = null;
 function safeInvoke(fn) {
   if (typeof fn !== "function") return;
@@ -26730,10 +30082,11 @@ function safeInvoke(fn) {
   }
 }
 function removeLingeringBodyNodes() {
+  safeInvoke(() => disposeOverlays2());
   if (typeof globalThis.document === "undefined" || !globalThis.document?.body) return;
   try {
     const nodes = globalThis.document.body.querySelectorAll(
-      '.mzt-popup-layer[data-plugin="morz-translate"], .mzt-dialog-layer[data-plugin="morz-translate"], .mzt-popup-layer, .mzt-dialog-layer'
+      '.mzt-popup-layer[data-plugin="morz-translate"], .mzt-trigger-layer[data-plugin="morz-translate"], .mzt-dialog-layer[data-plugin="morz-translate"], .mzt-toast-layer[data-plugin="morz-translate"], .mzt-sponsor-nudge-layer[data-plugin="morz-translate"], .mzt-popup-layer, .mzt-trigger-layer, .mzt-dialog-layer, .mzt-toast-layer, .mzt-sponsor-nudge-layer'
     );
     for (const node of nodes) {
       node.remove();
@@ -26798,7 +30151,7 @@ async function activate(ctx) {
     });
     const rt = createRuntime2({ ctx, http, services: services_exports, i18n });
     session.rt = rt;
-    const openPluginSettings = async () => {
+    const openNativeSettings = async () => {
       const pluginId = String(ctx?.manifest?.id || "morz-translate");
       const refreshAfterClose = async () => {
         if (session.disposed) return;
@@ -26830,16 +30183,18 @@ async function activate(ctx) {
         }
       } catch {
       }
-      try {
-        ctx?.ui?.notice?.(
-          i18n.t("msg.openSettingsFallback"),
-          { kind: "info", timeout: 3500 }
-        );
-      } catch {
-      }
+      notifyPlugin2(ctx, i18n.t("msg.openSettingsFallback"), { kind: "info", timeout: 3500 });
       return false;
     };
+    const openPluginSettings = async (opts = {}) => {
+      if (typeof session.ui?.dialogs?.openSettingsDialog === "function") {
+        const card = session.ui.dialogs.openSettingsDialog(opts);
+        if (card) return true;
+      }
+      return openNativeSettings();
+    };
     const openSupport = () => session.ui?.dialogs?.openSupportDialog?.();
+    const openHelp = (opts) => session.ui?.dialogs?.openHelpDialog?.(opts);
     const actions = {
       getSettings: () => rt.settings,
       testService: (serviceId, overrideValues) => rt.testService(serviceId, overrideValues),
@@ -26904,6 +30259,10 @@ async function activate(ctx) {
       openPluginSettings,
       openSettings: openPluginSettings,
       onOpenSettings: openPluginSettings,
+      openSettingsCenter: openPluginSettings,
+      openNativeSettings,
+      openHelp,
+      onOpenHelp: openHelp,
       openSupport,
       onOpenSupport: openSupport,
       switchService: () => session.editor?.openServicePicker?.(),
@@ -26999,6 +30358,28 @@ async function activate(ctx) {
     session.editor = editor;
     editor.install();
     editor.refreshStatusBar();
+    const unsubNudge = rt.on("sponsor:nudge", (payload) => {
+      if (session.disposed) return;
+      const schedule = typeof ctx?.timers?.setTimeout === "function" ? (fn, ms) => ctx.timers.setTimeout(fn, ms) : (fn, ms) => setTimeout(fn, ms);
+      const cancel = typeof ctx?.timers?.clear === "function" ? (id) => ctx.timers.clear(id) : (id) => clearTimeout(id);
+      const tid = schedule(() => {
+        if (session.disposed) return;
+        session.ui?.dialogs?.openSponsorNudge?.(payload || {});
+      }, 1400);
+      session.disposers.push(() => safeInvoke(() => cancel(tid)));
+    });
+    if (typeof unsubNudge === "function") {
+      session.disposers.push(unsubNudge);
+    }
+    if (!rt.isOnboardingSeen() && rt.history.length === 0) {
+      const schedule = typeof ctx?.timers?.setTimeout === "function" ? (fn, ms) => ctx.timers.setTimeout(fn, ms) : (fn, ms) => setTimeout(fn, ms);
+      const cancel = typeof ctx?.timers?.clear === "function" ? (id) => ctx.timers.clear(id) : (id) => clearTimeout(id);
+      const welcomeTid = schedule(() => {
+        if (session.disposed || rt.isOnboardingSeen()) return;
+        session.ui?.dialogs?.openWelcomeNudge?.();
+      }, 1600);
+      session.disposers.push(() => safeInvoke(() => cancel(welcomeTid)));
+    }
     if (typeof ctx?.services?.provide === "function") {
       try {
         const unsubProvide = ctx.services.provide("translate", {
@@ -27048,12 +30429,14 @@ var __internals = {
   languages: languages_exports,
   crypto: crypto_exports,
   text: text_exports,
+  serviceLinks: service_links_exports,
   i18n: i18n_exports,
   http: http_exports,
   settings: settings_exports,
   runtime: runtime_exports,
   services: services_exports,
   ui: {
+    overlay: overlay_exports,
     dom: dom_exports,
     popup: popup_exports,
     panel: panel_exports,

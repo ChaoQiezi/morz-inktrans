@@ -3190,4 +3190,93 @@ describe("6. 设置 Schema 与运行时调度", () => {
     assert.ok(restored.includes("https://morz.app/docs"));
     assert.ok(restored.includes("[干热河谷](https://example.org/dv)"));
   });
+
+  it("v2.3.0 新增：PDF 文本深度清洗（连字/拆分连字/断词保护复合词/学术缩写/孤立页码/中文空格/引用括号）与 TXT 适配", () => {
+    // 1. 连字展开 + 拆分连字修复 + 软连字符 + 英文断词 vs 真实复合词保护
+    const messyEn =
+      "An e\uFB00ective and signi fi cant\n" +
+      "vege-\ntation index with self-\nattention and non-\nlinear\n" +
+      "coe ffi cient in Smith et al.\nshowed Fig.\n3 results [ 1 , 2 ] .";
+    const cleanEn = T.optimizePdfText(messyEn);
+    assert.ok(cleanEn.includes("effective"), `expected ligature ff expanded: ${cleanEn}`);
+    assert.ok(cleanEn.includes("significant"), `expected split ligature fi fixed: ${cleanEn}`);
+    assert.ok(cleanEn.includes("vegetation"), `expected hyphen break joined: ${cleanEn}`);
+    assert.ok(cleanEn.includes("self-attention"), `expected genuine compound hyphen preserved: ${cleanEn}`);
+    assert.ok(cleanEn.includes("non-linear"), `expected non-linear preserved: ${cleanEn}`);
+    assert.ok(cleanEn.includes("coefficient"), `expected split ffi fixed: ${cleanEn}`);
+    assert.ok(cleanEn.includes("Smith et al. showed Fig. 3"), `expected academic abbrevs merged: ${cleanEn}`);
+    assert.ok(cleanEn.includes("[1, 2]."), `expected citation brackets & period spacing normalized: ${cleanEn}`);
+
+    // 2. 跨页孤立页码行过滤
+    const crossPage = "The drought intensity increased substantially\nPage 12 of 34\nacross the alpine valley.";
+    const cleanedPage = T.optimizePdfText(crossPage);
+    assert.ok(!cleanedPage.includes("Page 12"), `expected isolated page number removed: ${cleanedPage}`);
+    assert.ok(cleanedPage.includes("increased substantially across the alpine valley."));
+
+    // 3. 中文 PDF 异常字间空格修复
+    const messyZh = "在 高 寒 干 旱 峡 谷 区 域 ， 植 被 覆 盖 度 显 著 下 降 。";
+    const cleanZh = T.optimizePdfText(messyZh);
+    assert.equal(cleanZh, "在高寒干旱峡谷区域，植被覆盖度显著下降。");
+
+    // 4. 纯文本 .txt 固定列宽硬换行合并
+    const wrappedTxt = "Plain text line one without period\ncontinues on line two.\n\nSecond paragraph here.";
+    const cleanTxt = T.optimizePlainText(wrappedTxt);
+    assert.equal(cleanTxt, "Plain text line one without period continues on line two.\n\nSecond paragraph here.");
+  });
+
+  it("v2.3.0 新增：API 控制台直达链接注册表 + 原生 Schema 零 radio 溢出 + 长期使用温和咖啡提示状态机", async () => {
+    const SL = I.serviceLinks;
+    assert.ok(SL && typeof SL.getServiceConsoleInfo === "function");
+    for (const id of ["youdaozhiyun", "baidu", "tencent", "aliyun", "qwenmt", "deeplfree", "chatgpt", "claude", "gemini", "libretranslate"]) {
+      const info = SL.getServiceConsoleInfo(id);
+      assert.ok(info && /^https:\/\//.test(info.url), `Missing console URL for ${id}`);
+    }
+    // CustomGPT 按已填 Endpoint 智能匹配对应平台控制台
+    const dsInfo = SL.getServiceConsoleInfo("customgpt1", { customgpt1Endpoint: "https://api.deepseek.com/v1" });
+    assert.ok(dsInfo.url.includes("deepseek.com"));
+    const sfInfo = SL.getServiceConsoleInfo("customgpt2", { customgpt2Endpoint: "https://api.siliconflow.cn/v1" });
+    assert.ok(sfInfo.url.includes("siliconflow.cn"));
+
+    // 原生 Schema 彻底移除易向左溢位遮挡左侧标签的 radio 控件，且包含 openServiceConsole & openHelp 按钮
+    const schema = S.buildSettingsSchema(createMockCtx(), null, {});
+    const radioFields = schema.filter((f) => f.type === "radio");
+    assert.equal(radioFields.length, 0, `Unexpected radio fields: ${radioFields.map((f) => f.key).join(",")}`);
+    assert.equal(schema.find((f) => f.key === "noteInsertMode")?.type, "select");
+    assert.equal(schema.find((f) => f.key === "openServiceConsole")?.type, "button");
+    assert.equal(schema.find((f) => f.key === "openHelp")?.type, "button");
+    assert.equal(schema.find((f) => f.key === "selectionTriggerMode")?.type, "select");
+
+    // 长期使用温和咖啡提示状态机：严格满足天数/次数阈值、支持休眠与永久静默且全生命周期硬上限 2 次
+    const ctx = createMockCtx();
+    const rt = R.createRuntime({ ctx, http: createMockHttp(() => ({})), services: SVC });
+    try {
+      await rt.readSettings();
+      const day0 = Date.UTC(2026, 0, 1, 10, 0, 0);
+      // 第 1 天就算翻译 40 次也不打扰（需跨 >= 3 天）
+      for (let i = 0; i < 40; i++) rt.recordCompletedTranslation(day0 + i * 1000);
+      assert.equal(rt.checkSponsorPromptEligibility(day0 + 60_000).eligible, false);
+      // 跨到第 4 天触发首次提醒
+      const day4 = day0 + 4 * 86400_000;
+      rt.recordCompletedTranslation(day4);
+      assert.equal(rt.checkSponsorPromptEligibility(day4).eligible, true);
+      // 展示一次并点「以后再说」-> 立刻休眠 30 天
+      await rt.markSponsorPromptAction("shown", day4);
+      await rt.markSponsorPromptAction("snooze", day4);
+      assert.equal(rt.checkSponsorPromptEligibility(day4 + 10 * 86400_000).eligible, false);
+      // 35 天后再累计 60 次翻译才可触发第 2 次
+      const day40 = day4 + 35 * 86400_000;
+      assert.equal(rt.checkSponsorPromptEligibility(day40).eligible, false);
+      for (let i = 0; i < 60; i++) rt.recordCompletedTranslation(day40 + i * 1000);
+      assert.equal(rt.checkSponsorPromptEligibility(day40 + 70_000).eligible, true);
+      // 展示第 2 次后达到全生命周期硬上限（2次），永远不再打扰
+      await rt.markSponsorPromptAction("shown", day40 + 70_000);
+      assert.equal(rt.checkSponsorPromptEligibility(day40 + 200 * 86400_000).eligible, false);
+      assert.equal(rt.checkSponsorPromptEligibility(day40 + 200 * 86400_000).reason, "max_shown");
+      // 点「不再提示」同样永久静默
+      await rt.markSponsorPromptAction("dismiss", day40);
+      assert.equal(rt.getUsageStats().dismissedForever, true);
+    } finally {
+      rt.dispose();
+    }
+  });
 });

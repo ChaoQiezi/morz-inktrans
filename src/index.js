@@ -6,11 +6,13 @@
 import * as languages from "./core/languages.js";
 import * as crypto from "./core/crypto.js";
 import * as text from "./core/text.js";
+import * as serviceLinksMod from "./core/service-links.js";
 import * as i18nMod from "./core/i18n.js";
 import * as httpMod from "./core/http.js";
 import * as settingsMod from "./core/settings.js";
 import * as runtimeMod from "./core/runtime.js";
 import * as services from "./services/index.js";
+import * as overlayMod from "./ui/overlay.js";
 import * as domMod from "./ui/dom.js";
 import * as popupMod from "./ui/popup.js";
 import * as panelMod from "./ui/panel.js";
@@ -23,6 +25,7 @@ const { createHttpClient } = httpMod;
 const { buildSettingsSchema } = settingsMod;
 const { createRuntime } = runtimeMod;
 const { createEditorIntegration } = editorMod;
+const { disposeOverlays, notifyPlugin } = overlayMod;
 
 let activeSession = null;
 
@@ -36,10 +39,11 @@ function safeInvoke(fn) {
 }
 
 function removeLingeringBodyNodes() {
+  safeInvoke(() => disposeOverlays());
   if (typeof globalThis.document === "undefined" || !globalThis.document?.body) return;
   try {
     const nodes = globalThis.document.body.querySelectorAll(
-      '.mzt-popup-layer[data-plugin="morz-translate"], .mzt-dialog-layer[data-plugin="morz-translate"], .mzt-popup-layer, .mzt-dialog-layer'
+      '.mzt-popup-layer[data-plugin="morz-translate"], .mzt-trigger-layer[data-plugin="morz-translate"], .mzt-dialog-layer[data-plugin="morz-translate"], .mzt-toast-layer[data-plugin="morz-translate"], .mzt-sponsor-nudge-layer[data-plugin="morz-translate"], .mzt-popup-layer, .mzt-trigger-layer, .mzt-dialog-layer, .mzt-toast-layer, .mzt-sponsor-nudge-layer'
     );
     for (const node of nodes) {
       node.remove();
@@ -124,7 +128,7 @@ export async function activate(ctx) {
     session.rt = rt;
 
     // 2. 统一解耦动作桥（连接 settings schema / popup / panel / standalone / dialogs / editor）
-    const openPluginSettings = async () => {
+    const openNativeSettings = async () => {
       const pluginId = String(ctx?.manifest?.id || "morz-translate");
       const refreshAfterClose = async () => {
         if (session.disposed) return;
@@ -164,18 +168,22 @@ export async function activate(ctx) {
         // 忽略并退回提示
       }
 
-      try {
-        ctx?.ui?.notice?.(
-          i18n.t("msg.openSettingsFallback"),
-          { kind: "info", timeout: 3500 }
-        );
-      } catch {
-        // 忽略
-      }
+      notifyPlugin(ctx, i18n.t("msg.openSettingsFallback"), { kind: "info", timeout: 3500 });
       return false;
     };
 
+    // 优先打开墨译专属分标签设置中心（含「应用」不关窗、未保存修改关窗提醒、控制台直达入口与零遮挡层级），
+    // 若无 DOM 环境则降级调用 Morz 原生插件设置窗口。
+    const openPluginSettings = async (opts = {}) => {
+      if (typeof session.ui?.dialogs?.openSettingsDialog === "function") {
+        const card = session.ui.dialogs.openSettingsDialog(opts);
+        if (card) return true;
+      }
+      return openNativeSettings();
+    };
+
     const openSupport = () => session.ui?.dialogs?.openSupportDialog?.();
+    const openHelp = (opts) => session.ui?.dialogs?.openHelpDialog?.(opts);
 
     const actions = {
       getSettings: () => rt.settings,
@@ -244,6 +252,10 @@ export async function activate(ctx) {
       openPluginSettings,
       openSettings: openPluginSettings,
       onOpenSettings: openPluginSettings,
+      openSettingsCenter: openPluginSettings,
+      openNativeSettings,
+      openHelp,
+      onOpenHelp: openHelp,
       openSupport,
       onOpenSupport: openSupport,
       switchService: () => session.editor?.openServicePicker?.(),
@@ -362,6 +374,44 @@ export async function activate(ctx) {
     editor.install();
     editor.refreshStatusBar();
 
+    // 7b. 长期使用温和咖啡提示（非阻断角落卡，满足天数与翻译次数里程碑才触发，绝不反复打扰）
+    const unsubNudge = rt.on("sponsor:nudge", (payload) => {
+      if (session.disposed) return;
+      const schedule =
+        typeof ctx?.timers?.setTimeout === "function"
+          ? (fn, ms) => ctx.timers.setTimeout(fn, ms)
+          : (fn, ms) => setTimeout(fn, ms);
+      const cancel =
+        typeof ctx?.timers?.clear === "function"
+          ? (id) => ctx.timers.clear(id)
+          : (id) => clearTimeout(id);
+      const tid = schedule(() => {
+        if (session.disposed) return;
+        session.ui?.dialogs?.openSponsorNudge?.(payload || {});
+      }, 1400);
+      session.disposers.push(() => safeInvoke(() => cancel(tid)));
+    });
+    if (typeof unsubNudge === "function") {
+      session.disposers.push(unsubNudge);
+    }
+
+    // 7c. 首次安装新手引导（仅在新安装且无历史记录时延迟展示一次非阻断角落卡，点关闭永久不再出现）
+    if (!rt.isOnboardingSeen() && rt.history.length === 0) {
+      const schedule =
+        typeof ctx?.timers?.setTimeout === "function"
+          ? (fn, ms) => ctx.timers.setTimeout(fn, ms)
+          : (fn, ms) => setTimeout(fn, ms);
+      const cancel =
+        typeof ctx?.timers?.clear === "function"
+          ? (id) => ctx.timers.clear(id)
+          : (id) => clearTimeout(id);
+      const welcomeTid = schedule(() => {
+        if (session.disposed || rt.isOnboardingSeen()) return;
+        session.ui?.dialogs?.openWelcomeNudge?.();
+      }, 1600);
+      session.disposers.push(() => safeInvoke(() => cancel(welcomeTid)));
+    }
+
     // 8. 注册跨插件翻译服务总线 ctx.services.provide("translate", ...)
     if (typeof ctx?.services?.provide === "function") {
       try {
@@ -429,12 +479,14 @@ export const __internals = {
   languages,
   crypto,
   text,
+  serviceLinks: serviceLinksMod,
   i18n: i18nMod,
   http: httpMod,
   settings: settingsMod,
   runtime: runtimeMod,
   services,
   ui: {
+    overlay: overlayMod,
     dom: domMod,
     popup: popupMod,
     panel: panelMod,

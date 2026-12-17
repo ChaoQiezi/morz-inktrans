@@ -2,8 +2,9 @@
 // 纯标准 Web / ES2022 ESM，无 Node 模块，无动态代码执行。
 
 import { classifySelectionContent, formatNoteInsertion, normalizeText } from "../core/text.js";
-import { LANGS, getLangName, normalizeLangCode } from "../core/languages.js";
+import { LANGS, getLangName, guessLanguage, matchesDisabledLang, normalizeLangCode } from "../core/languages.js";
 import { isPermissionDeniedError } from "../core/http.js";
+import { notifyPlugin } from "../ui/overlay.js";
 
 const SELECTION_DEBOUNCE_MS = 220;
 const POINTER_RELEASE_DEDUP_MS = 35;
@@ -46,7 +47,7 @@ function isPluginUiNode(target) {
   if (!target || typeof target.closest !== "function") return false;
   return Boolean(
     target.closest(
-      ".mzt-popup, .mzt-popup-layer .mzt-popup, .mzt-panel, .mzt-standalone, .mzt-dialog-card, .mzt-dialog-layer .mzt-dialog-card"
+      ".mzt-popup, .mzt-popup-layer .mzt-popup, .mzt-trigger-btn, .mzt-trigger-layer, .mzt-panel, .mzt-standalone, .mzt-dialog-card, .mzt-dialog-layer .mzt-dialog-card, .mzt-toast-layer, .mzt-sponsor-nudge"
     )
   );
 }
@@ -55,13 +56,13 @@ function isInputControlNode(target) {
   if (!target || typeof target.closest !== "function") return false;
   if (
     target.closest(
-      ".modal, .modal-backdrop, .palette-backdrop, .cm-panels, .md-table-wrap, input, textarea, select"
+      ".modal, .modal-backdrop, .palette-backdrop, .cm-panels, .md-table-tools, .md-table-toolbar, input, textarea, select"
     )
   ) {
     return true;
   }
-  // CodeMirror 6 正文 .cm-content 本身带 contenteditable="true"，需放行编辑器内的快捷键
-  if (target.isContentEditable && !target.closest(".cm-editor")) {
+  // CodeMirror 6 正文 .cm-content 与表格单元格 .md-table-wrap 允许响应划词与翻译快捷键
+  if (target.isContentEditable && !target.closest(".cm-editor, .md-table-wrap")) {
     return true;
   }
   return false;
@@ -73,9 +74,12 @@ function isNonTranslatableWidgetTarget(target) {
   if (!elNode || typeof elNode.closest !== "function") return false;
   // 图片说明文字框内若用户主动划词允许放行；数学源码编辑态由语义分类器判断是否含周边文字
   if (elNode.closest(".md-image-caption, .md-image-caption-input, .md-math-source")) return false;
+  // PDF.js 页面层下方的 <canvas class="pdf-canvas"> 是文本层划词的底层承载，不得误判为图片/非文本禁区
+  if (elNode.closest(".pdf-text-layer")) return false;
+  if (elNode.tagName === "CANVAS" && elNode.closest(".pdf-viewer, .pdf-page, .pdf-pages")) return false;
   return Boolean(
     elNode.closest(
-      "img, video, audio, canvas, .md-image, .md-image-figure, .md-embed-image, .md-image-tools, .md-image-resize, .md-image-gallery, .md-image-gallery-cell, .md-image-gallery-tools, .md-embed-wrap, .md-embed-block, .md-mermaid, .mermaid, .md-math-block, .md-math-inline, .md-math-edit-toggle, .md-math-source-toggle, .md-hr-widget, .md-code-header, .md-table-tools, .md-link-open"
+      "img, video, audio, canvas, .md-image, .md-image-figure, .md-embed-image, .md-image-tools, .md-image-resize, .md-image-gallery, .md-image-gallery-cell, .md-image-gallery-tools, .md-embed-wrap, .md-embed-block, .md-mermaid, .mermaid, .md-math-block, .md-math-inline, .md-math-edit-toggle, .md-math-source-toggle, .md-hr-widget, .md-code-header, .md-table-tools, .md-table-toolbar, .md-table-grip, .md-table-add, .md-link-open, .pdf-toolbar, .pdf-outline, .attachment-head, .attachment-actions, .docx-outline"
     )
   );
 }
@@ -86,10 +90,222 @@ function isSelectionNodeAllowedForDomFallback(node) {
   if (!el || typeof el.closest !== "function") return false;
   if (isPluginUiNode(el)) return false;
   if (isNonTranslatableWidgetTarget(el)) return false;
-  if (el.closest(".modal, .modal-backdrop, .palette-backdrop, .statusbar, .right-panel, input, textarea, select")) {
+  if (
+    el.closest(
+      ".modal, .modal-backdrop, .palette-backdrop, .statusbar, .right-panel, .sidebar, .titlebar, .tab-bar, .pdf-toolbar, .pdf-outline, .attachment-head, .attachment-actions, .docx-outline, .md-table-tools, .md-table-toolbar, input, textarea, select"
+    )
+  ) {
     return false;
   }
   return true;
+}
+
+function detectDomSourceKind(node, docPath = "") {
+  const elNode = node ? (node.nodeType === 1 ? node : node.parentElement) : null;
+  if (elNode && typeof elNode.closest === "function") {
+    if (elNode.closest(".pdf-text-layer, .pdf-viewer, .pdf-page, .attachment-view.is-pdf")) {
+      return "pdf";
+    }
+    if (elNode.closest(".md-table-wrap")) {
+      return "table";
+    }
+    if (elNode.closest(".docx-preview-host")) {
+      return "docx";
+    }
+    if (elNode.closest(".sheet-preview-host")) {
+      return "sheet";
+    }
+    if (elNode.closest(".html-preview-host")) {
+      return "html";
+    }
+  }
+  const p = String(docPath || "").trim().toLowerCase();
+  if (/\.(pdf)$/i.test(p)) return "pdf";
+  if (/\.(txt|text|log)$/i.test(p)) return "txt";
+  return "markdown";
+}
+
+/**
+ * 针对 PDF.js `.pdf-text-layer` 进行几何空间感知文本重建：
+ * - 按 PDF 页归组；
+ * - 自动检测双栏学术排版并按左栏→右栏顺序重排，杜绝跨栏交错乱序；
+ * - 依据视觉行高与水平字距还原真实空格与段落空行；
+ * - 若运行环境无真实布局矩形（如无头单测），优雅回退到 selection.toString()。
+ */
+function extractPdfSelectionText(sel, range) {
+  if (!sel || !range || typeof document === "undefined") return "";
+  try {
+    const ancestor = range.commonAncestorContainer;
+    const ancestorEl = ancestor?.nodeType === 1 ? ancestor : ancestor?.parentElement;
+    if (!ancestorEl || !ancestorEl.closest?.(".pdf-text-layer, .pdf-pages, .pdf-viewer")) {
+      return "";
+    }
+
+    const walker = document.createTreeWalker(
+      ancestor.nodeType === 1 ? ancestor : ancestor.parentElement || ancestor,
+      4 // NodeFilter.SHOW_TEXT
+    );
+    const fragments = [];
+    let node = walker.nextNode();
+    while (node) {
+      const parentEl = node.parentElement;
+      if (parentEl?.closest?.(".pdf-text-layer")) {
+        const intersects =
+          typeof range.intersectsNode === "function" ? range.intersectsNode(node) : true;
+        if (intersects) {
+          const full = node.nodeValue || "";
+          const start = node === range.startContainer ? Math.max(0, range.startOffset) : 0;
+          const end = node === range.endContainer ? Math.min(full.length, range.endOffset) : full.length;
+          const piece = full.slice(start, end);
+          if (piece) {
+            const subRange = document.createRange();
+            subRange.setStart(node, start);
+            subRange.setEnd(node, end);
+            const r = subRange.getBoundingClientRect();
+            if (r && (r.width > 0 || r.height > 0)) {
+              const pageEl = parentEl.closest(".pdf-page") || parentEl.closest(".pdf-text-layer");
+              fragments.push({
+                text: piece,
+                left: r.left,
+                right: r.right,
+                top: r.top,
+                bottom: r.bottom,
+                height: Math.max(6, r.height),
+                centerY: (r.top + r.bottom) / 2,
+                pageEl,
+              });
+            }
+          }
+        }
+      }
+      node = walker.nextNode();
+    }
+
+    if (fragments.length === 0) return "";
+
+    // 按页面分组保持文档自然页序
+    const pageGroups = [];
+    const pageMap = new Map();
+    for (const f of fragments) {
+      const key = f.pageEl || "__single__";
+      let arr = pageMap.get(key);
+      if (!arr) {
+        arr = [];
+        pageMap.set(key, arr);
+        pageGroups.push({ pageEl: f.pageEl, items: arr });
+      }
+      arr.push(f);
+    }
+
+    const renderColumnLines = (items) => {
+      if (!items.length) return "";
+      const sorted = [...items].sort((a, b) => a.top - b.top || a.left - b.left);
+      const lines = [];
+      for (const frag of sorted) {
+        let targetLine = null;
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const line = lines[i];
+          const tol = Math.min(frag.height, line.height) * 0.55;
+          if (Math.abs(frag.centerY - line.centerY) <= tol) {
+            targetLine = line;
+            break;
+          }
+          if (frag.top - line.bottom > frag.height * 2) break;
+        }
+        if (!targetLine) {
+          lines.push({
+            top: frag.top,
+            bottom: frag.bottom,
+            height: frag.height,
+            centerY: frag.centerY,
+            left: frag.left,
+            right: frag.right,
+            frags: [frag],
+          });
+        } else {
+          targetLine.frags.push(frag);
+          targetLine.top = Math.min(targetLine.top, frag.top);
+          targetLine.bottom = Math.max(targetLine.bottom, frag.bottom);
+          targetLine.left = Math.min(targetLine.left, frag.left);
+          targetLine.right = Math.max(targetLine.right, frag.right);
+          targetLine.height = Math.max(targetLine.height, frag.height);
+          targetLine.centerY = (targetLine.top + targetLine.bottom) / 2;
+        }
+      }
+
+      lines.sort((a, b) => a.top - b.top);
+      const heights = lines.map((l) => l.height).sort((a, b) => a - b);
+      const medianH = heights[Math.floor(heights.length / 2)] || 12;
+
+      const lineStrings = [];
+      for (const line of lines) {
+        line.frags.sort((a, b) => a.left - b.left);
+        let text = "";
+        let prev = null;
+        for (const f of line.frags) {
+          if (prev) {
+            const gap = f.left - prev.right;
+            const charW = Math.max(3, (f.right - f.left) / Math.max(1, f.text.length));
+            const needsSpace =
+              gap > Math.min(charW * 0.22, f.height * 0.16) &&
+              !/\s$/.test(text) &&
+              !/^\s/.test(f.text) &&
+              !(
+                /[\u4e00-\u9fff\u3040-\u30ff]$/.test(text) &&
+                /^[\u4e00-\u9fff\u3040-\u30ff]/.test(f.text)
+              );
+            if (needsSpace) text += " ";
+          }
+          text += f.text;
+          prev = f;
+        }
+        lineStrings.push({ line, text: text.trim() });
+      }
+
+      let out = "";
+      for (let i = 0; i < lineStrings.length; i++) {
+        const cur = lineStrings[i];
+        if (!cur.text) continue;
+        if (out) {
+          const prev = lineStrings[i - 1];
+          const vGap = cur.line.top - prev.line.bottom;
+          const isParaBreak = vGap > medianH * 0.72;
+          out += isParaBreak ? "\n\n" : "\n";
+        }
+        out += cur.text;
+      }
+      return out;
+    };
+
+    const pageTexts = [];
+    for (const grp of pageGroups) {
+      const items = grp.items;
+      const pageRect = grp.pageEl?.getBoundingClientRect?.();
+      // 检测标准双栏学术论文：存在左右两栏且均不跨越页面中缝
+      if (items.length >= 6 && pageRect && pageRect.width > 260) {
+        const midX = pageRect.left + pageRect.width / 2;
+        const leftCol = [];
+        const rightCol = [];
+        let crossesMid = 0;
+        for (const f of items) {
+          if (f.right <= midX + 6) leftCol.push(f);
+          else if (f.left >= midX - 6) rightCol.push(f);
+          else crossesMid++;
+        }
+        if (leftCol.length >= 2 && rightCol.length >= 2 && crossesMid === 0) {
+          const leftText = renderColumnLines(leftCol);
+          const rightText = renderColumnLines(rightCol);
+          pageTexts.push([leftText, rightText].filter(Boolean).join("\n\n"));
+          continue;
+        }
+      }
+      pageTexts.push(renderColumnLines(items));
+    }
+
+    return pageTexts.filter(Boolean).join("\n\n");
+  } catch {
+    return "";
+  }
 }
 
 function extractFileTreePath(target) {
@@ -101,7 +317,7 @@ function extractFileTreePath(target) {
 }
 
 function isMarkdownFilePath(filePath) {
-  return typeof filePath === "string" && /\.md$/i.test(filePath.trim());
+  return typeof filePath === "string" && /\.(md|markdown|mdown|mkd|txt|text)$/i.test(filePath.trim());
 }
 
 function shortLangSuffix(langCode) {
@@ -224,7 +440,11 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
   let lastEditorKeyClearTs = 0;
   let lastPointerPos = null;
   let ctrlHeld = false;
+  let altHeld = false;
+  let shiftHeld = false;
   let concatLatched = false;
+  let triggerModLatched = false;
+  let modifierTapState = null;
   let debounceTimer = null;
   let pendingView = null;
   let lastAutoSelectionKey = "";
@@ -261,12 +481,10 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
   };
 
   const notify = (msg, kind = "info", timeout) => {
-    safeCall(() =>
-      ctx?.ui?.notice?.(msg, {
-        kind,
-        timeout: timeout !== undefined ? timeout : kind === "error" ? 5500 : 3200,
-      })
-    );
+    notifyPlugin(ctx, msg, {
+      kind,
+      timeout: timeout !== undefined ? timeout : kind === "error" ? 5500 : 3200,
+    });
   };
 
   const addDisposer = (fn) => {
@@ -386,7 +604,9 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
 
   const hideUnpinnedPopup = () => {
     const p = ui?.popup;
-    if (!p || isPopupPinned()) return;
+    if (!p) return;
+    safeCall(() => p.hideTriggerIcon?.());
+    if (isPopupPinned()) return;
     if (typeof p.hideIfUnpinned === "function") {
       safeCall(() => p.hideIfUnpinned());
     } else if (typeof p.hide === "function") {
@@ -399,6 +619,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
   const showPopup = (rect, task) => {
     const p = ui?.popup;
     if (!p) return;
+    safeCall(() => p.hideTriggerIcon?.());
     const anchor = rect || getFallbackAnchorRect();
     if (typeof p.show === "function") {
       safeCall(() => p.show(anchor, task));
@@ -437,12 +658,14 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     ) {
       return null;
     }
-    const text = String(sel.toString() || "");
-    if (!text.trim()) return null;
 
+    const docPath = safeCall(() => ctx?.active?.path?.(), "") || "";
+    const sourceKind = detectDomSourceKind(sel.anchorNode || sel.focusNode, docPath);
+
+    let range = null;
     let rect = null;
     try {
-      const range = sel.getRangeAt(0);
+      range = sel.getRangeAt(0);
       const r = range.getBoundingClientRect();
       if (r && (r.width > 0 || r.height > 0 || r.top > 0 || r.bottom > 0)) {
         rect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
@@ -460,10 +683,20 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
         }
       }
     } catch {
+      range = null;
       rect = null;
     }
 
-    return { text, rect: rect || getFallbackAnchorRect() };
+    let text = "";
+    if (sourceKind === "pdf" && rt?.settings?.enablePdfAdapter !== false && range) {
+      text = extractPdfSelectionText(sel, range);
+    }
+    if (!text || !text.trim()) {
+      text = String(sel.toString() || "");
+    }
+    if (!text.trim()) return null;
+
+    return { text, rect: rect || getFallbackAnchorRect(), sourceKind };
   };
 
   const computeRectForRange = (view, range) => {
@@ -562,6 +795,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
           range,
           rect: computeRectForRange(activeView, range),
           fromDom: false,
+          sourceKind: detectDomSourceKind(null, docPath),
         };
       }
     }
@@ -583,11 +817,12 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
           range,
           rect: computeRectForRange(activeView, range),
           fromDom: false,
+          sourceKind: detectDomSourceKind(null, docPath),
         };
       }
     }
 
-    // 3. 阅读模式或无 CM6 扩展时的 DOM window.getSelection() 兜底
+    // 3. 阅读模式、表格单元格、PDF 文本层、DOCX/HTML/表格预览与无 CM6 扩展时的 DOM window.getSelection() 兜底
     const domInfo = getDomSelectionInfo();
     if (domInfo && domInfo.text) {
       return {
@@ -595,10 +830,11 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
         range: null,
         rect: domInfo.rect,
         fromDom: true,
+        sourceKind: domInfo.sourceKind || detectDomSourceKind(null, docPath),
       };
     }
 
-    return { text: "", range: null, rect: null, fromDom: false };
+    return { text: "", range: null, rect: null, fromDom: false, sourceKind: detectDomSourceKind(null, docPath) };
   };
 
   const buildDocContext = (range) => {
@@ -629,26 +865,42 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     let text = typeof opts.text === "string" ? opts.text : "";
     let range = opts.range ?? null;
     let rect = opts.rect ?? null;
+    let sourceKind = opts.sourceKind || "";
 
     if (!text) {
       if (isAttachmentView()) {
-        if (!isAuto) {
-          notify(
-            L(
-              "msg.attachmentGuard",
-              "当前为附件/PDF 预览，可在独立翻译视图中粘贴翻译",
-              "Attachment/PDF preview does not support direct selection. Paste text into the Standalone Translate view."
-            ),
-            "info"
-          );
+        // 优先尝试从 PDF.js 文本层、DOCX/HTML/表格预览读取选中文本（Issue 11）
+        const pdfAdapterOn = rt?.settings?.enablePdfAdapter !== false;
+        const domSel = pdfAdapterOn ? getDomSelectionInfo() : null;
+        if (domSel && domSel.text) {
+          text = domSel.text;
+          rect = rect || domSel.rect;
+          sourceKind = sourceKind || domSel.sourceKind || "pdf";
+        } else {
+          if (!isAuto) {
+            notify(
+              L(
+                "msg.attachmentGuard",
+                "当前附件未选中可提取文字（纯图片/扫描 PDF 需先 OCR），也可在独立翻译视图中粘贴翻译",
+                "No selectable text in attachment/PDF preview. You can also paste text into the Standalone Translate view."
+              ),
+              "info"
+            );
+          }
+          return null;
         }
-        return null;
+      } else {
+        const sel = getSelectedTextAndRange(opts.view || null);
+        text = sel.text;
+        range = range || sel.range;
+        rect = rect || sel.rect;
+        sourceKind = sourceKind || sel.sourceKind || "markdown";
       }
+    }
 
-      const sel = getSelectedTextAndRange(opts.view || null);
-      text = sel.text;
-      range = range || sel.range;
-      rect = rect || sel.rect;
+    if (!sourceKind) {
+      const docPath = range?.docPath || safeCall(() => ctx?.active?.path?.(), "") || "";
+      sourceKind = detectDomSourceKind(null, docPath);
     }
 
     const cleaned = normalizeText(text, { splitChar: rt?.settings?.splitChar });
@@ -695,6 +947,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
 
     const taskPromise = rt.startTask({
       text,
+      sourceKind,
       from: opts.from,
       to: opts.to,
       service: opts.service,
@@ -729,9 +982,29 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     return finishedTask;
   };
 
+  const matchesTriggerModifierEvent = (event, modName) => {
+    const m = String(modName || "alt").toLowerCase();
+    if (m === "ctrl") return Boolean(ctrlHeld || event?.ctrlKey || event?.metaKey);
+    if (m === "shift") return Boolean(shiftHeld || event?.shiftKey);
+    return Boolean(altHeld || event?.altKey);
+  };
+
+  const matchesTriggerModifierKey = (key, modName) => {
+    const k = String(key || "");
+    const m = String(modName || "alt").toLowerCase();
+    if (m === "ctrl") return k === "Control" || k === "Meta";
+    if (m === "shift") return k === "Shift";
+    return k === "Alt" || k === "AltGraph";
+  };
+
   // ── 选区自动监听辅助逻辑 ──
   const latchConcatModifier = (event) => {
-    if (rt?.settings?.concatKey && (ctrlHeld || event?.ctrlKey || event?.metaKey)) {
+    const cfg = rt?.settings || {};
+    // 若当前设为「修饰键触发模式」且触发键正是 ctrl，未开弹窗时不把首次触发误判为拼接
+    if (cfg.selectionTriggerMode === "modifier" && (cfg.triggerModifier || "alt") === "ctrl") {
+      if (!ui?.popup?.isVisible?.()) return;
+    }
+    if (cfg.concatKey && (ctrlHeld || event?.ctrlKey || event?.metaKey)) {
       concatLatched = true;
     }
   };
@@ -742,6 +1015,8 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     pendingPointerSelection = false;
     lastAutoSelectionKey = "";
     concatLatched = false;
+    triggerModLatched = false;
+    safeCall(() => ui?.popup?.hideTriggerIcon?.());
     if (closePopup) {
       hideUnpinnedPopup();
     }
@@ -796,32 +1071,58 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     return view.hasFocus !== false;
   };
 
-  const runDebouncedAutoSelection = (view, { fromDom = false, domRect = null, concatOverride = false } = {}) => {
+  const runDebouncedAutoSelection = (
+    view,
+    { fromDom = false, domRect = null, domSourceKind = "", concatOverride = false, triggerModOverride = false } = {}
+  ) => {
     debounceTimer = null;
-    if (disposed || pointerDown || isAttachmentView()) return;
+    if (disposed || pointerDown) return;
+    const cfg = rt?.settings || {};
+    if (isAttachmentView() && (!fromDom || cfg.enablePdfAdapter === false)) return;
     if (view?.dom?.classList?.contains?.("morz-image-selected")) {
       onSelectionCleared({ closePopup: false });
       return;
     }
 
+    const triggerMode = cfg.selectionTriggerMode || "auto";
+    // 仅手动模式：绝不因划词自动弹窗或显示悬浮图标
+    if (triggerMode === "manual") {
+      return;
+    }
+
+    const modSatisfied = Boolean(
+      triggerModOverride ||
+        triggerModLatched ||
+        matchesTriggerModifierEvent(null, cfg.triggerModifier || "alt")
+    );
+    triggerModLatched = false;
+    if (triggerMode === "modifier" && !modSatisfied) {
+      // 未按住触发修饰键时不弹出（用户可稍后单敲一次修饰键触发）
+      return;
+    }
+
     const sel = fromDom ? getSelectedTextAndRange(null) : getSelectedTextAndRange(view);
-    const cleaned = normalizeText(sel.text, { splitChar: rt?.settings?.splitChar });
+    const cleaned = normalizeText(sel.text, { splitChar: cfg.splitChar });
     if (!cleaned) {
       onSelectionCleared({ closePopup: false });
       return;
     }
 
-    const contentClass = classifySelectionContent(sel.text, { splitChar: rt?.settings?.splitChar });
+    const contentClass = classifySelectionContent(sel.text, { splitChar: cfg.splitChar });
     if (!contentClass.translatable) {
       onSelectionCleared({ closePopup: false });
       return;
     }
 
+    const sourceKind = domSourceKind || sel.sourceKind || "markdown";
     const selKey = sel.range
       ? `${sel.range.docPath}:${sel.range.from}:${sel.range.to}:${cleaned}`
-      : `dom:${cleaned}`;
+      : `dom:${sourceKind}:${cleaned}`;
+
+    const isCtrlTriggerConflict =
+      triggerMode === "modifier" && (cfg.triggerModifier || "alt") === "ctrl" && !ui?.popup?.isVisible?.();
     const shouldConcat = Boolean(
-      rt?.concatMode || (rt?.settings?.concatKey && (concatLatched || concatOverride || ctrlHeld))
+      rt?.concatMode || (!isCtrlTriggerConflict && cfg.concatKey && (concatLatched || concatOverride || ctrlHeld))
     );
     concatLatched = false;
 
@@ -830,20 +1131,56 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     }
     lastAutoSelectionKey = selKey;
 
+    const anchorRect = sel.rect || domRect;
+
+    // 轻巧无打扰悬浮图标模式：在选区右侧浮现小图标，仅在悬停(160ms)或点击时才展开翻译小窗
+    if (triggerMode === "icon" && cfg.enablePopup !== false && typeof ui?.popup?.showTriggerIcon === "function") {
+      // 遵循自动禁用源语言规则：若是被禁用的母语选区，不弹悬浮小图标打扰
+      const disabledStr = String(cfg.disabledLanguages || "").trim();
+      if (disabledStr) {
+        const srcLang = normalizeLangCode(cfg.sourceLanguage || "auto");
+        const langToCheck = srcLang !== "auto" ? srcLang : guessLanguage(cleaned);
+        if (langToCheck && matchesDisabledLang(langToCheck, disabledStr)) {
+          return;
+        }
+      }
+      ui.popup.showTriggerIcon({
+        anchorRect,
+        behavior: cfg.triggerIconBehavior || "hover",
+        onActivate: () => {
+          void translateSelection({
+            text: sel.text,
+            range: sel.range,
+            rect: anchorRect,
+            sourceKind,
+            view,
+            auto: false,
+            forcePopup: true,
+            concat: shouldConcat,
+            origin: "trigger-icon",
+          }).catch(() => {});
+        },
+      });
+      return;
+    }
+
     void translateSelection({
       text: sel.text,
       range: sel.range,
-      rect: sel.rect || domRect,
+      rect: anchorRect,
+      sourceKind,
       view,
-      auto: true,
+      auto: triggerMode !== "modifier",
+      forcePopup: triggerMode === "modifier" ? cfg.enablePopup !== false : undefined,
       concat: shouldConcat,
-      origin: "selection",
+      origin: triggerMode === "modifier" ? "modifier-selection" : "selection",
     }).catch(() => {});
   };
 
   const scheduleAutoSelection = (view, opts = {}) => {
     cancelPendingDebounce();
-    if (disposed || isAttachmentView()) return;
+    if (disposed) return;
+    if (isAttachmentView() && (!opts.fromDom || rt?.settings?.enablePdfAdapter === false)) return;
     debounceTimer = setTimer(() => {
       runDebouncedAutoSelection(view, opts);
     }, SELECTION_DEBOUNCE_MS);
@@ -1644,6 +1981,17 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     return null;
   };
 
+  const openHelp = () => {
+    const fn = actions?.openHelp || actions?.onOpenHelp;
+    if (typeof fn === "function") {
+      return fn();
+    }
+    if (typeof ui?.dialogs?.openHelpDialog === "function") {
+      return ui.dialogs.openHelpDialog();
+    }
+    return null;
+  };
+
   const openQuickActions = () => {
     if (typeof ui?.dialogs?.openActionQuickPick === "function") {
       return ui.dialogs.openActionQuickPick();
@@ -1923,11 +2271,11 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
 
     const isEditorContentFocus = (target) => {
       const elNode = target && target.nodeType === 1 ? target : target?.parentElement || null;
-      if (elNode && typeof elNode.closest === "function" && elNode.closest(".cm-content")) {
+      if (elNode && typeof elNode.closest === "function" && elNode.closest(".cm-content, .md-table-wrap")) {
         return true;
       }
       const activeEl = doc?.activeElement;
-      if (activeEl && typeof activeEl.closest === "function" && activeEl.closest(".cm-content")) {
+      if (activeEl && typeof activeEl.closest === "function" && activeEl.closest(".cm-content, .md-table-wrap")) {
         return true;
       }
       return false;
@@ -1959,13 +2307,17 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       lastOutsidePointerTs = Date.now();
       pendingPointerSelection = false;
       cancelPendingDebounce();
+      safeCall(() => ui?.popup?.hideTriggerIcon?.());
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
         lastPointerPos = { x: e.clientX, y: e.clientY };
       }
-      if (e.ctrlKey || e.metaKey) {
-        ctrlHeld = true;
+      ctrlHeld = Boolean(e.ctrlKey || e.metaKey);
+      altHeld = Boolean(e.altKey);
+      shiftHeld = Boolean(e.shiftKey);
+      if (ctrlHeld) {
         latchConcatModifier(e);
       }
+      if (modifierTapState) modifierTapState.dirty = true;
     };
 
     const handlePointerUp = (e, isMouseFallback = false) => {
@@ -1995,44 +2347,78 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       if (typeof e.clientX === "number" && typeof e.clientY === "number") {
         lastPointerPos = { x: e.clientX, y: e.clientY };
       }
-      if (isAttachmentView()) {
+
+      const cfg = rt?.settings || {};
+      const inAttachment = isAttachmentView();
+      if (inAttachment && cfg.enablePdfAdapter === false) {
         pendingPointerSelection = false;
         return;
       }
 
-      // 在鼠标松手瞬间锁存 Ctrl/⌘，即使随后 220ms 内松开键盘也不会丢拼接状态
-      const modifierAtUp = Boolean(rt?.settings?.concatKey && (ctrlHeld || e.ctrlKey || e.metaKey));
+      // 始终以松手瞬间真实指针事件的修饰键状态校准，杜绝 Alt+Tab / 全局快捷键导致修饰键卡死
+      ctrlHeld = Boolean(e.ctrlKey || e.metaKey);
+      altHeld = Boolean(e.altKey);
+      shiftHeld = Boolean(e.shiftKey);
+
+      // 在鼠标松手瞬间锁存拼接修饰键与触发修饰键，避免 220ms 防抖内松手丢失状态
+      const triggerModAtUp = matchesTriggerModifierEvent(e, cfg.triggerModifier || "alt");
+      if (triggerModAtUp) {
+        triggerModLatched = true;
+      }
+      const isCtrlTriggerConflict =
+        cfg.selectionTriggerMode === "modifier" &&
+        (cfg.triggerModifier || "alt") === "ctrl" &&
+        !ui?.popup?.isVisible?.();
+      const modifierAtUp = Boolean(
+        !isCtrlTriggerConflict && cfg.concatKey && (ctrlHeld || e.ctrlKey || e.metaKey)
+      );
       if (modifierAtUp) {
         concatLatched = true;
       }
 
-      if (pendingPointerSelection) {
+      if (pendingPointerSelection && !inAttachment) {
         pendingPointerSelection = false;
         const targetView = pendingView || getFocusedViewEntry()?.view || null;
         const main = targetView?.state?.selection?.main;
         if (main && (main.empty || main.from === main.to)) {
+          // CM6 选区为空时先检查是否实际在表格单元格 (.md-table-wrap) 等 DOM Widget 内划词
+          const domFallback = getDomSelectionInfo();
+          if (domFallback && domFallback.text) {
+            scheduleAutoSelection(null, {
+              fromDom: true,
+              domRect: domFallback.rect,
+              domSourceKind: domFallback.sourceKind,
+              concatOverride: modifierAtUp,
+              triggerModOverride: triggerModAtUp,
+            });
+            return;
+          }
           onSelectionCleared({ closePopup: !isInteractingWithPopup() });
           return;
         }
-        scheduleAutoSelection(targetView, { concatOverride: modifierAtUp });
+        scheduleAutoSelection(targetView, {
+          concatOverride: modifierAtUp,
+          triggerModOverride: triggerModAtUp,
+        });
         return;
       }
 
-      // 阅读模式或无 CM6 扩展时的 DOM window.getSelection() + mouseup 兜底
-      if (isReadingMode() || !cmExtensionInstalled) {
-        const domInfo = getDomSelectionInfo();
-        if (domInfo && domInfo.text) {
-          scheduleAutoSelection(null, {
-            fromDom: true,
-            domRect: domInfo.rect,
-            concatOverride: modifierAtUp,
-          });
-        } else if (hadPointerDown) {
-          // 点击空白取消选区时立即隐藏未 Pin 弹窗
-          const sel = getSelectedTextAndRange();
-          if (!sel.text) {
-            onSelectionCleared({ closePopup: !isInteractingWithPopup() });
-          }
+      // 统一 DOM window.getSelection() 选区检查：
+      // 覆盖 Markdown 表格单元格 (.md-table-wrap)、PDF.js (.pdf-text-layer)、DOCX/HTML/表格预览、TXT、阅读模式与无 CM6 扩展场景！
+      const domInfo = getDomSelectionInfo();
+      if (domInfo && domInfo.text) {
+        scheduleAutoSelection(null, {
+          fromDom: true,
+          domRect: domInfo.rect,
+          domSourceKind: domInfo.sourceKind,
+          concatOverride: modifierAtUp,
+          triggerModOverride: triggerModAtUp,
+        });
+      } else if (hadPointerDown) {
+        // 点击空白取消选区时立即隐藏未 Pin 弹窗与悬浮触发图标
+        const sel = inAttachment ? { text: "" } : getSelectedTextAndRange();
+        if (!sel.text) {
+          onSelectionCleared({ closePopup: !isInteractingWithPopup() });
         }
       }
     };
@@ -2042,10 +2428,39 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       if (e.key === "Control" || e.key === "Meta" || e.ctrlKey || e.metaKey) {
         ctrlHeld = true;
       }
+      if (e.key === "Alt" || e.key === "AltGraph" || e.altKey) {
+        altHeld = true;
+      }
+      if (e.key === "Shift" || e.shiftKey) {
+        shiftHeld = true;
+      }
+
+      const cfg = rt?.settings || {};
+      const triggerMod = cfg.triggerModifier || "alt";
+      // 修饰键触发模式：跟踪纯单敲修饰键（过滤 Ctrl+C / Alt+Tab / Shift+A 等一切组合键，零冲突！）
+      if (cfg.selectionTriggerMode === "modifier") {
+        if (matchesTriggerModifierKey(e.key, triggerMod) && !e.repeat) {
+          const otherMods =
+            (triggerMod !== "ctrl" && (e.ctrlKey || e.metaKey)) ||
+            (triggerMod !== "alt" && e.altKey) ||
+            (triggerMod !== "shift" && e.shiftKey);
+          if (!otherMods && !pointerDown) {
+            modifierTapState = { mod: triggerMod, ts: Date.now(), dirty: false };
+          } else {
+            modifierTapState = null;
+          }
+        } else if (modifierTapState) {
+          // 期间按下任意其他键（例如 Ctrl+C / Ctrl+V / Shift+Arrow），立即作废单敲
+          modifierTapState.dirty = true;
+        }
+      } else {
+        modifierTapState = null;
+      }
+
       handleConfiguredHotkeys(e);
       if (e.defaultPrevented) return;
 
-      // 当焦点位于编辑器 .cm-content 内且按下非修饰键（无 Ctrl/Meta/Alt 组合）时感知切回写作或取消选区
+      // 当焦点位于编辑器 .cm-content 或表格单元格 .md-table-wrap 内且按下非修饰键（无 Ctrl/Meta/Alt 组合）时感知切回写作或取消选区
       if (!isReadingMode() && !isPluginUiNode(e.target) && isEditorContentFocus(e.target)) {
         const key = String(e.key || "");
         const hasComboMod = Boolean(e.ctrlKey || e.metaKey || e.altKey);
@@ -2073,17 +2488,73 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       if (e.key === "Control" || e.key === "Meta" || (!e.ctrlKey && !e.metaKey)) {
         ctrlHeld = false;
       }
-      // 阅读模式或无 CM6 扩展时，Shift+方向键键盘选区兜底
-      if ((isReadingMode() || !cmExtensionInstalled) && e.shiftKey && String(e.key || "").startsWith("Arrow")) {
+      if (e.key === "Alt" || e.key === "AltGraph" || !e.altKey) {
+        altHeld = false;
+      }
+      if (e.key === "Shift" || !e.shiftKey) {
+        shiftHeld = false;
+      }
+
+      const cfg = rt?.settings || {};
+      const triggerMod = cfg.triggerModifier || "alt";
+
+      // 修饰键触发模式：常规划词后单独轻按一次修饰键（<=500ms 且未触发组合键）立即翻译当前选区
+      if (
+        cfg.selectionTriggerMode === "modifier" &&
+        modifierTapState &&
+        !modifierTapState.dirty &&
+        modifierTapState.mod === triggerMod &&
+        matchesTriggerModifierKey(e.key, triggerMod)
+      ) {
+        const tapElapsed = Date.now() - modifierTapState.ts;
+        modifierTapState = null;
+        if (tapElapsed <= 500 && !isPluginUiNode(e.target) && !isInputControlNode(e.target)) {
+          const sel = isAttachmentView()
+            ? cfg.enablePdfAdapter !== false
+              ? getDomSelectionInfo()
+              : null
+            : getSelectedTextAndRange();
+          if (sel && sel.text && sel.text.trim()) {
+            // 消费裸 Alt 防止 Windows 菜单栏抢焦点
+            if (triggerMod === "alt") {
+              safeCall(() => e.preventDefault());
+            }
+            void translateSelection({
+              text: sel.text,
+              range: sel.range || null,
+              rect: sel.rect,
+              sourceKind: sel.sourceKind || "markdown",
+              auto: false,
+              forcePopup: cfg.enablePopup !== false,
+              origin: "modifier-tap",
+            }).catch(() => {});
+            return;
+          }
+        }
+      } else if (matchesTriggerModifierKey(e.key, triggerMod)) {
+        modifierTapState = null;
+      }
+
+      // 表格单元格、阅读模式、PDF/附件或无 CM6 扩展时，Shift+方向键键盘选区兜底
+      if (e.shiftKey && String(e.key || "").startsWith("Arrow")) {
         const domInfo = getDomSelectionInfo();
         if (domInfo && domInfo.text) {
-          scheduleAutoSelection(null, { fromDom: true, domRect: domInfo.rect });
+          scheduleAutoSelection(null, {
+            fromDom: true,
+            domRect: domInfo.rect,
+            domSourceKind: domInfo.sourceKind,
+            triggerModOverride: matchesTriggerModifierEvent(e, triggerMod),
+          });
         }
       }
     };
 
     const resetStuckModifiers = () => {
       ctrlHeld = false;
+      altHeld = false;
+      shiftHeld = false;
+      triggerModLatched = false;
+      modifierTapState = null;
       pointerDown = false;
       pluginUiPointerDown = false;
       pendingPointerSelection = false;
@@ -2176,6 +2647,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
       notify(L("msg.cacheCleared", "已清空翻译缓存", "Translation cache cleared"), "success");
     });
     registerCommand("open-settings", "打开墨译设置", "Open InkTrans settings", () => openSettings());
+    registerCommand("open-help", "使用帮助与快速上手", "InkTrans Help & Quick Start", () => openHelp());
     registerCommand("open-support", "支持与赞助 ☕", "Support & Sponsor ☕", () => openSupport());
 
     // 9. 注册编辑器右键菜单（editor-selection 3 项 + editor 2 项）
@@ -2286,7 +2758,11 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     cancelPendingDebounce();
     cancelDocumentTranslation();
     ctrlHeld = false;
+    altHeld = false;
+    shiftHeld = false;
     concatLatched = false;
+    triggerModLatched = false;
+    modifierTapState = null;
     pointerDown = false;
     pluginUiPointerDown = false;
     pendingPointerSelection = false;
@@ -2327,6 +2803,7 @@ export function createEditorIntegration({ ctx, rt, services, i18n, ui, actions =
     openLanguagePicker,
     openHistoryPicker,
     openSettings,
+    openHelp,
     openSupport,
     openQuickActions,
     cancelDocumentTranslation,

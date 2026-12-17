@@ -1338,7 +1338,7 @@ async function runAllTests() {
     JSON.stringify(distEntries) === JSON.stringify(["icon.png", "icon.svg", "main.js", "manifest.json", "styles.css"]),
     distEntries.join(", ")
   );
-  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.2.1", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.2.1", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
+  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.3.0", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.3.0", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
   check("manifest.sdk === 1", distManifest.sdk === 1, distManifest.sdk);
   check("manifest.styles === 'styles.css'", distManifest.styles === "styles.css", distManifest.styles);
   check("manifest.main === 'main.js'", distManifest.main === "main.js", distManifest.main);
@@ -1359,7 +1359,7 @@ async function runAllTests() {
     "dist/main.js 不含 Node 内置模块 require",
     !/\brequire\s*\(\s*["'](?:node:[^"']+|fs|path|crypto|http|https|os|net|tls|dns|child_process)["']\s*\)/.test(distMainCode)
   );
-  check("dist/styles.css 声明弹窗 z-index: 65 与高层浮卡 z-index: 1050（高于 Morz 设置弹窗 900）", /z-index:\s*65\b/.test(distStylesCss) && /z-index:\s*1050\b/.test(distStylesCss));
+  check("dist/styles.css 声明弹窗 z-index: 65、顶层浮卡 z-index: 10100（高于 Morz 9998 模态框）与顶层通知 z-index: 10300", /z-index:\s*65\b/.test(distStylesCss) && /z-index:\s*10100\b/.test(distStylesCss) && /z-index:\s*10300\b/.test(distStylesCss));
 
   // 通过 Function("module", "exports", code) 加载 dist/main.js
   const plugin = loadPluginBundle();
@@ -2114,7 +2114,7 @@ async function runAllTests() {
   // 6.9 密钥 JSON 批量管理浮卡
   await H.runCommand("manage-keys");
   const keyCard = window.document.querySelector(".mzt-dialog-layer .mzt-dialog-card");
-  check("密钥批量管理浮卡挂载于 document.body (z-index: 1050，浮于设置弹窗上方)", Boolean(keyCard) && window.getComputedStyle(keyCard.parentElement).zIndex === "1050");
+  check("密钥批量管理浮卡挂载于 document.body (z-index >= 10100，高于 Morz 9998 设置弹窗且带 data-morz-overlay)", Boolean(keyCard) && Number(keyCard.parentElement.style.zIndex) >= 10100 && keyCard.parentElement.dataset.morzOverlay === "true");
   const keyTextarea = keyCard.querySelector("textarea.mzt-code-textarea");
   keyTextarea.value = JSON.stringify({ chatgpt: "sk-bulk-json-key-001", deeplfree: "dl-bulk-002:fx" });
   const validateBtn = [...keyCard.querySelectorAll("button")].find((b) => b.textContent.includes("校验"));
@@ -2198,12 +2198,202 @@ async function runAllTests() {
       const popupSettingsBtn = popupEl.querySelector(".mzt-popup-settings-btn");
       popupSettingsBtn?.click();
       await flushMicrotasks();
-      check("v2.1 一键设置：点击弹窗底栏 ⚙️ 按钮直接调用 window.__sdkOpenSettings('morz-translate')", sdkOpenSettingsCalledWith === "morz-translate", String(sdkOpenSettingsCalledWith));
+      const settingsCard = window.document.body.querySelector(".mzt-settings-card");
+      check("v2.3 设置中心：点击弹窗底栏 ⚙️ 按钮打开墨译专属分标签设置中心 (z-index >= 10100)", Boolean(settingsCard && Number(settingsCard.parentElement?.style?.zIndex) >= 10100));
 
-      sdkOpenSettingsCalledWith = null;
+      // v2.3 设置中心「应用」不关窗 + 未保存修改点击 × 弹出置顶确认框（Issue 9 & Issue 7 & Issue 10）
+      const applyBtn = settingsCard?.querySelector(".mzt-settings-apply-btn");
+      const firstSelect = settingsCard?.querySelector("select.mzt-set-input");
+      check("v2.3 设置中心：初始干净态「应用」按钮禁用", Boolean(applyBtn && applyBtn.disabled === true));
+      if (firstSelect) {
+        firstSelect.value = "huoshanweb";
+        firstSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
+        await flushMicrotasks();
+      }
+      check("v2.3 设置中心：修改配置后激活「应用」并显示未保存提示", Boolean(applyBtn && applyBtn.disabled === false && settingsCard.querySelector(".mzt-settings-dirty-badge")?.hidden === false));
+      applyBtn?.click();
+      await flushMicrotasks();
+      await waitFor(() => applyBtn?.disabled === true);
+      const toastLayerAfterApply = window.document.body.querySelector(".mzt-toast-layer");
+      check(
+        "v2.3 设置中心：点击「应用」立即落盘且保持窗口不关闭，并在 z-index: 10300 顶层弹出通知不被遮挡",
+        Boolean(
+          window.document.body.querySelector(".mzt-settings-card") &&
+            (await H.ctx.settings.get()).translateService === "huoshanweb" &&
+            toastLayerAfterApply &&
+            Number(toastLayerAfterApply.style.zIndex) >= 10300
+        )
+      );
+
+      // 再次修改配置后直接点 ×：绝不静默关闭，必须弹出置顶确认框（高于设置中心！）
+      if (firstSelect) {
+        firstSelect.value = "bing";
+        firstSelect.dispatchEvent(new window.Event("change", { bubbles: true }));
+        await flushMicrotasks();
+      }
+      settingsCard?.querySelector(".mzt-dialog-close")?.click();
+      await flushMicrotasks();
+      const confirmCard = window.document.body.querySelector(".mzt-confirm-card");
+      check(
+        "v2.3 未保存保护：有未保存更改时点击 × 不直接关闭，弹出置顶保存确认框且层级高于设置窗口",
+        Boolean(
+          window.document.body.querySelector(".mzt-settings-card") &&
+            confirmCard &&
+            Number(confirmCard.parentElement?.style?.zIndex) > Number(settingsCard?.parentElement?.style?.zIndex)
+        )
+      );
+      // 点击确认框中的「保存并关闭」
+      const saveAndCloseBtn = confirmCard?.querySelector(".mzt-btn.mzt-primary");
+      saveAndCloseBtn?.click();
+      await waitFor(() => !window.document.body.querySelector(".mzt-settings-card"));
+      check("v2.3 未保存保护：点击「保存并关闭」落盘配置并关闭设置窗口", (await H.ctx.settings.get()).translateService === "bing");
+
+      // v2.3 命令面板 open-settings 与 open-help 均可直达对应窗口
       await H.runCommand("open-settings");
       await flushMicrotasks();
-      check("v2.1 一键设置：命令面板 open-settings 同样直达原生设置窗口", sdkOpenSettingsCalledWith === "morz-translate", String(sdkOpenSettingsCalledWith));
+      const setCard2 = window.document.body.querySelector(".mzt-settings-card");
+      check("v2.3 命令面板 open-settings 打开墨译设置中心", Boolean(setCard2));
+      // 在设置中心开启态打开支持卡片：支持卡片必须严格叠在设置中心上方！
+      await H.runCommand("open-support");
+      await flushMicrotasks();
+      const supOverSet = window.document.body.querySelector(".mzt-support-card");
+      check(
+        "v2.3 层级验证：设置中心开启时打开赞助浮卡严格置顶（不被设置遮挡）",
+        Boolean(supOverSet && Number(supOverSet.parentElement?.style?.zIndex) > Number(setCard2?.parentElement?.style?.zIndex))
+      );
+      supOverSet?.querySelector(".mzt-dialog-close")?.click();
+      setCard2?.querySelector(".mzt-dialog-close")?.click();
+
+      // v2.3 内置用户帮助浮卡（Issue 4）
+      await H.runCommand("open-help");
+      await flushMicrotasks();
+      const helpCard = window.document.body.querySelector(".mzt-help-card");
+      check(
+        "v2.3 内置帮助指南：三标签完整呈现且说明 11 款免密引擎开箱即用",
+        Boolean(helpCard && helpCard.querySelectorAll(".mzt-settings-tab").length === 3 && (helpCard.textContent || "").includes("免密"))
+      );
+      helpCard?.querySelector(".mzt-dialog-close")?.click();
+
+      // v2.3 单词词典层层递进展示（Issue 3）：默认折叠短语/例句，点击胶囊按需展开
+      H.setDoc("hello");
+      H.setSel(0, 5);
+      await H.runCommand("translate-selection");
+      await waitFor(() => popupEl.querySelector(".mzt-dict.is-progressive"));
+      const dictRoot = popupEl.querySelector(".mzt-dict.is-progressive");
+      const exSec = dictRoot?.querySelector('.mzt-dict-detail-section[data-section="examples"]');
+      const exPill = dictRoot?.querySelector('.mzt-dict-pill[data-section="examples"]');
+      const wasHiddenBeforeClick = Boolean(exSec && exSec.hidden === true);
+      exPill?.click();
+      const isVisibleAfterClick = Boolean(exSec && exSec.hidden === false && dictRoot.classList.contains("is-expanded"));
+      check(
+        "v2.3 词典层层递进：默认仅显示核心释义（例句折叠），点击底部「例句」胶囊按需展开",
+        wasHiddenBeforeClick && isVisibleAfterClick,
+        `before=${wasHiddenBeforeClick}, after=${isVisibleAfterClick}`
+      );
+
+      // v2.3 Markdown 表格单元格 DOM 选区响应（Issue 1）
+      H.setDoc("| Term | Note |\n| --- | --- |\n| Resilience | Alpine |");
+      H.setSel(0, 0); // 模拟编辑模式下 CM6 选区为空，实际选区位于 .md-table-wrap <td> 内
+      const tblWrap = window.document.createElement("div");
+      tblWrap.className = "md-table-wrap";
+      const tdCell = window.document.createElement("td");
+      tdCell.textContent = "Ecological resilience in alpine valleys";
+      tblWrap.appendChild(tdCell);
+      window.document.body.appendChild(tblWrap);
+      try {
+        const tblRange = window.document.createRange();
+        tblRange.selectNodeContents(tdCell);
+        const winSel = window.getSelection();
+        winSel.removeAllRanges();
+        winSel.addRange(tblRange);
+        popupEl.classList.add("is-hidden");
+        tdCell.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 120, clientY: 160 }));
+        tdCell.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 260, clientY: 160 }));
+        await waitFor(() => !popupEl.classList.contains("is-hidden") && (popupEl.textContent || "").includes("Ecological resilience"), 2500);
+        check("v2.3 表格内划词：Markdown 表格 (.md-table-wrap) 单元格选中文字自动弹出翻译窗", !popupEl.classList.contains("is-hidden") && (popupEl.textContent || "").includes("Ecological resilience"));
+        winSel.removeAllRanges();
+      } finally {
+        tblWrap.remove();
+      }
+
+      // v2.3 PDF.js 文本层选区响应（含 pointerdown 落在 pdf-canvas 边缘与 PDF 连字/断行自动优化，Issue 11）
+      const prevActiveView = H.activeView;
+      H.activeView = { id: "att-pdf-v23", kind: "attachment", path: "paper.pdf" };
+      const pdfHost = window.document.createElement("div");
+      pdfHost.className = "attachment-view is-pdf";
+      const pdfViewer = window.document.createElement("div");
+      pdfViewer.className = "pdf-viewer";
+      const pdfPage = window.document.createElement("div");
+      pdfPage.className = "pdf-page";
+      const pdfCanvas = window.document.createElement("canvas");
+      pdfCanvas.className = "pdf-canvas";
+      const pdfLayer = window.document.createElement("div");
+      pdfLayer.className = "pdf-text-layer";
+      const pdfSpan = window.document.createElement("span");
+      pdfSpan.textContent = "Signi\uFB01cant vege-\ntation dynamics in Smith et al.\nshowed clear shift.";
+      pdfLayer.appendChild(pdfSpan);
+      pdfPage.append(pdfCanvas, pdfLayer);
+      pdfViewer.appendChild(pdfPage);
+      pdfHost.appendChild(pdfViewer);
+      window.document.body.appendChild(pdfHost);
+      try {
+        const pdfRange = window.document.createRange();
+        pdfRange.selectNodeContents(pdfSpan);
+        const winSel = window.getSelection();
+        winSel.removeAllRanges();
+        winSel.addRange(pdfRange);
+        // 故意在 <canvas class="pdf-canvas"> 上按下、在 span 上松手，验证不误拦截
+        pdfCanvas.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, clientY: 140 }));
+        pdfSpan.dispatchEvent(new window.MouseEvent("pointerup", { bubbles: true, button: 0, clientX: 300, clientY: 160 }));
+        await waitFor(() => (popupEl.textContent || "").includes("Significant vegetation dynamics in Smith et al. showed clear shift."), 2500);
+        check("v2.3 PDF 划词适配：PDF.js 文本层（含 pdf-canvas 拖拽边缘）正常弹译且完成连字/断词/缩写清洗", (popupEl.textContent || "").includes("Significant vegetation dynamics in Smith et al. showed clear shift."));
+        winSel.removeAllRanges();
+      } finally {
+        pdfHost.remove();
+        H.activeView = prevActiveView;
+      }
+
+      // v2.3 防打扰轻触发模式：悬浮图标模式（Issue 8a）与修饰键模式（Issue 8b）
+      await H.ctx.settings.set({ selectionTriggerMode: "icon", triggerIconBehavior: "hover" });
+      await flushMicrotasks();
+      popupEl.querySelector(".mzt-close")?.click();
+      H.setDoc("Lightweight floating badge trigger test.");
+      cmContentEl.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 120, clientY: 200 }));
+      H.triggerCmSelection(0, 40);
+      cmContentEl.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0, clientX: 280, clientY: 200 }));
+      await waitFor(() => window.document.body.querySelector(".mzt-trigger-btn"), { timeoutMs: 2000 });
+      const triggerBtn = window.document.body.querySelector(".mzt-trigger-btn");
+      const popupStillHiddenOnBadge = popupEl.classList.contains("is-hidden");
+      // 模拟光标悬停在轻图标上 160ms 后自动展开翻译弹窗
+      triggerBtn?.dispatchEvent(new window.MouseEvent("mouseenter", { bubbles: true }));
+      await waitFor(() => !popupEl.classList.contains("is-hidden") && (popupEl.textContent || "").includes("Lightweight floating badge"), { timeoutMs: 2000 });
+      check("v2.3 防打扰悬浮图标：划词仅现轻图标不弹大窗，悬停 160ms 自动展开翻译", Boolean(triggerBtn && popupStillHiddenOnBadge && !popupEl.classList.contains("is-hidden")));
+
+      await H.ctx.settings.set({ selectionTriggerMode: "modifier", triggerModifier: "alt" });
+      await flushMicrotasks();
+      popupEl.querySelector(".mzt-close")?.click();
+      H.setDoc("Modifier key selection trigger test.");
+      // 不按 Alt 划词 -> 不弹出
+      cmContentEl.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 100, clientY: 200 }));
+      H.triggerCmSelection(0, 36);
+      cmContentEl.dispatchEvent(new window.PointerEvent("pointerup", { bubbles: true, button: 0, clientX: 240, clientY: 200 }));
+      await sleep(320);
+      const noAutoWithoutAlt = popupEl.classList.contains("is-hidden");
+      // 组合键 Alt+X 绝不误触单敲逻辑
+      window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true, cancelable: true }));
+      window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "x", altKey: true, bubbles: true, cancelable: true }));
+      window.document.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Alt", altKey: false, bubbles: true, cancelable: true }));
+      await sleep(80);
+      const noFalseTriggerOnCombo = popupEl.classList.contains("is-hidden");
+      // 选中后单独轻按 Alt -> 立即弹出翻译！
+      window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Alt", altKey: true, bubbles: true, cancelable: true }));
+      window.document.dispatchEvent(new window.KeyboardEvent("keyup", { key: "Alt", altKey: false, bubbles: true, cancelable: true }));
+      await waitFor(() => !popupEl.classList.contains("is-hidden") && (popupEl.textContent || "").includes("Modifier key selection"), { timeoutMs: 2000 });
+      check("v2.3 防打扰修饰键：常规划词不打断、组合键不误触、选中后单敲 Alt 立即翻译", noAutoWithoutAlt && noFalseTriggerOnCombo && !popupEl.classList.contains("is-hidden"), JSON.stringify({ noAutoWithoutAlt, noFalseTriggerOnCombo, hiddenAfterTap: popupEl.classList.contains("is-hidden"), popupText: (popupEl.textContent || "").slice(0, 60) }));
+
+      // 恢复默认触发模式以便后续清理测试
+      await H.ctx.settings.set({ selectionTriggerMode: "auto" });
+      await flushMicrotasks();
 
       // 多引擎顶栏 .toolbar-button 均为纯图标按钮（零文本节点，不发生 32px 竖排乱码）
       const tbBtns = stToolbarHost ? [...stToolbarHost.querySelectorAll(".toolbar-button")] : [];

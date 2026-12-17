@@ -7,7 +7,7 @@
 <p><strong>专为 Morz（墨与纸）打造的划词翻译、专业词典与多引擎对照插件</strong></p>
 
 <p>
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.2.1-C85A32?style=flat-square" alt="version 2.2.1" /></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.3.0-C85A32?style=flat-square" alt="version 2.3.0" /></a>
   <img src="https://img.shields.io/badge/engines-39_翻译_+_9_词典-2D3748?style=flat-square" alt="48 engines" />
   <img src="https://img.shields.io/badge/Morz-桌面端_%26_Web-334155?style=flat-square" alt="Morz Desktop & Web" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4B5563?style=flat-square" alt="MIT License" /></a>
@@ -39,22 +39,22 @@
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>划词即译，克制但不减功能</h3>
-      <p>编辑与阅读模式选中即出译文；滚轮上下翻看上下文时弹窗稳在原地，不会意外消失。引擎切换与原文编辑默认收在顶栏折叠胶囊里，底栏保留高频纯图标动作与一键设置齿轮，界面清爽不抢正文焦点。</p>
+      <h3>划词即译，三种触发模式零打扰</h3>
+      <p>支持「划词即译」「选区旁轻巧悬浮图标（光标悬停/点击展开）」「修饰键配合触发（按住或单敲 Alt/Ctrl/Shift，不干扰 Ctrl+C）」三种模式；编辑、阅读、Markdown 表格、PDF 与 TXT 均可划词。滚轮看上下文时弹窗稳在原地，不会意外消失。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>专为学术论文与 Markdown 打磨</h3>
-      <p>从 PDF 复制段落时，自动合并句中多余硬换行并修复英文断词连字符（如 <code>vege-\ntation</code> → <code>vegetation</code>）；翻译前无损保护公式、代码、图片与链接，译文内实时渲染 LaTeX 公式与 Markdown 样式，点击图片或纯公式绝不误弹窗。</p>
+      <h3>专为学术论文、PDF 与 Markdown 打磨</h3>
+      <p>适配 Morz 内置 PDF 阅读器与 TXT 文件，自动处理 PDF 双栏错行、连字拆分（<code>ﬁ</code>/<code>ﬂ</code>/<code>coe ffi cient</code>）、软连字符、孤立页码、学术缩写（<code>et al.</code>/<code>Fig.</code>）与英文断词（<code>vege-\ntation</code> → <code>vegetation</code>）；译前无损保护公式与代码，译文实时渲染 LaTeX 与 Markdown。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>48 款引擎随选，支持自动互译与容错</h3>
-      <p>内置 11 款开箱即用的免密引擎、5 款本地自建接口、23 款国内外云 API 与大模型以及 9 款专业词典。支持设置主引擎失败自动切备用链，也支持「第二目标语言」——默认译中文时选中中文可自动翻成英文，中英互译无需手动切换。</p>
+      <h3>层层递进查词 + 48 款引擎开箱即用</h3>
+      <p>单词查词默认以紧凑卡片呈现音标发音与核心释义，点击底部胶囊按需逐层展开词形、同义词、短语与例句。内置 11 款开箱即用的免密引擎（无需 API Key 即可翻句子与查词）、23 款云 API 与大模型（均内置官网申请页一键跳转）、5 款本地自建接口与 9 款专业词典。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>多引擎同屏对照，结果沉淀进笔记</h3>
-      <p>推敲关键表述时，可打开独立多引擎对比页并行调用多个引擎与大模型，直观看译法差异与响应耗时。满意的译文支持按追加、引用、Callout 等 5 种格式写回文档，翻译历史还可一键导出为库内 Markdown 笔记。</p>
+      <h3>分标签设置中心，多引擎对照写回笔记</h3>
+      <p>专属设置中心支持「应用（不关窗）」「保存」与未保存改动关闭提醒，点击即可直达各服务商 API 控制台并在线测试连通性；内置三标签新手帮助指南。满意的译文可按 5 种格式写回笔记，也支持整篇双语翻译与历史导出。</p>
     </td>
   </tr>
 </table>
@@ -72,13 +72,13 @@
 
 | 使用场景 | 操作方式 | 你会得到 |
 | :--- | :--- | :--- |
-| **沉浸阅读划词** | 在编辑或阅读模式选中句子；滚轮看上下文不关闭弹窗 | 极简浮窗呈现译文，双击译文即复制，点击 `⋯` 随时切换引擎或固定浮窗 |
-| **学术术语精查** | 双击或划选单个英文 / 日文 / 俄文词 | 自动切换专业词典卡片，显示音标、英美真人发音、词形变化与双语例句 |
+| **沉浸阅读 / 防打扰划词** | 在正文、表格、PDF 或 TXT 中划词；或在设置中切为「悬浮图标」/「修饰键触发」 | 按习惯即译或悬停轻图标/敲修饰键才展窗，滚轮查阅上下文不关闭弹窗 |
+| **层层递进学术查词** | 双击或划选单个英文 / 日文 / 俄文词 | 默认仅展示词头、音标发音与核心释义，点底部胶囊按需逐层展开词形、同义词、短语与例句 |
+| **PDF / TXT 深度清洗翻译** | 直接在 Morz PDF 预览或 TXT 文件中划选段落 | 自动修复双栏交错、连字拆分（`ﬁ`/`ﬂ`）、断词连字符、孤立页码与句中硬换行后再翻译 |
 | **跨段拼接翻译** | 按住 `Ctrl` / `⌘` 连续划选多段，或开启拼接模式 | 多处分散文本自动合并成整段一起翻译，保留语境连贯性 |
-| **PDF 粘贴去断行** | 直接粘贴或划选来自 PDF 的折行段落 | 自动修复句中硬换行与英文连字符断词，同时完好保留空行分段、列表与公式块 |
 | **精读多引擎对照** | 从弹窗 `⋯` 或命令面板打开「独立多引擎对比页」 | 并排对比有道智云、必应、DeepL、DeepSeek 等多个引擎，择优一键写入笔记 |
-| **整篇外文双语归档** | 在当前笔记或文件树右键 `.md` → 整篇翻译 | 生成逐段双语对照副本或纯译文副本，原文件保持完整不被覆盖 |
-| **查词记录复盘** | 打开右侧翻译栏的历史抽屉 → 点击「导出笔记」 | 将全部或筛选后的翻译记录一键生成带日期的 Markdown 复盘笔记 |
+| **整篇外文双语归档** | 在当前笔记或文件树右键 `.md` / `.txt` → 整篇翻译 | 生成逐段双语对照副本或纯译文副本，原文件保持完整不被覆盖 |
+| **新手帮助与查词复盘** | 点击侧栏 `?` / 弹窗 `⋯` 查看新手帮助；侧栏历史抽屉点「导出笔记」 | 30 秒上手免密引擎与全部技巧，查词记录一键归档为库内 Markdown 笔记 |
 
 <br />
 
@@ -100,15 +100,17 @@
 
 ### 30 秒接入常用付费 API / 大模型
 
-在弹窗、侧栏或对比页点击底栏齿轮图标（⚙️）即可直达墨译设置页。选择任意引擎后，对应的密钥输入框与「测试连通性」按钮会自动出现在正下方：
+> **新手提示**：安装即可直接免费使用内置 11 款免密钥引擎（默认必应），**不填密钥也能翻译句子与查单词**；如需更高质量或学术大模型，可按需配置以下任意服务。在插件设置中心选中服务后，顶部自带**「申请 / 控制台 ↗」直达按钮**与**「测试连通性」**按钮，点击「应用」即可不关窗即时生效。
 
-| 常用服务 | 密钥填写格式 | 适用场景 |
-| :--- | :--- | :--- |
-| **有道智云** | `appKey#appSecret` 或 `appKey#appSecret#vocabId` | 国内直连稳定，支持学术等领域与自定义术语库 |
-| **百度翻译 / 垂直领域** | `appid#key` 或 `appid#key#domain` | 支持学术、医药、电子、金融等专业领域 |
-| **腾讯云 / 阿里云** | `secretId#secretKey` / `accessKeyId#accessKeySecret` | 国内大厂云原生接口，响应快、额度充裕 |
-| **DeepL (Free / Pro)** | `authKey:fx`（Free）或 `authKey`（Pro） | 欧洲语种与英文学术长句润色自然 |
-| **DeepSeek / 硅基流动 / OpenRouter / Ollama** | 在「自定义 GPT 1 / 2 / 3」选对应预设填入 `sk-...`（本地 Ollama 密钥可留空） | 支持流式输出、自定义学术 Prompt 与上下文感知翻译 |
+| 常用服务 | 官方申请 / 控制台直达 | 密钥填写格式 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| **有道智云** | [打开有道智云控制台 ↗](https://ai.youdao.com/console/) | `appKey#appSecret` 或 `appKey#appSecret#vocabId` | 国内直连稳定，支持学术等领域与自定义术语库 |
+| **百度翻译 / 垂直领域** | [打开百度翻译开放平台 ↗](https://fanyi-api.baidu.com/manage/developer) | `appid#key` 或 `appid#key#domain` | 支持学术、医药、电子、金融等专业领域 |
+| **腾讯云 / 阿里云** | [腾讯云 TMT ↗](https://console.cloud.tencent.com/tmt)（[密钥 ↗](https://console.cloud.tencent.com/cam/capi)）· [阿里云 MT ↗](https://mt.console.aliyun.com/)（[AK ↗](https://ram.console.aliyun.com/manage/ak)） | `secretId#secretKey` / `accessKeyId#accessKeySecret` | 国内大厂云原生接口，响应快、额度充裕 |
+| **通义千问 Qwen-MT** | [阿里云百炼 API-KEY ↗](https://bailian.console.aliyun.com/?apiKey=1) | `sk-...` | 阿里翻译大模型，支持领域提示词 |
+| **DeepL (Free / Pro)** | [DeepL API 密钥页 ↗](https://www.deepl.com/your-account/keys) | `authKey:fx`（Free）或 `authKey`（Pro） | 欧洲语种与英文学术长句润色自然 |
+| **主流大模型（GPT / Claude / Gemini）** | [OpenAI ↗](https://platform.openai.com/api-keys) · [Claude ↗](https://console.anthropic.com/settings/keys) · [Gemini ↗](https://aistudio.google.com/apikey) | `sk-...` / `sk-ant-...` / `AIza...` | 支持流式输出、学术精译 Prompt 与上下文感知 |
+| **自定义 GPT（DeepSeek / 硅基流动 / Kimi / Ollama 等）** | [DeepSeek ↗](https://platform.deepseek.com/api_keys) · [硅基流动 ↗](https://cloud.siliconflow.cn/account/ak) · [OpenRouter ↗](https://openrouter.ai/keys) · [Kimi ↗](https://platform.moonshot.cn/console/api-keys) · [智谱 ↗](https://open.bigmodel.cn/usercenter/apikeys) · [Ollama ↗](https://ollama.com/download) | 在「自定义 GPT 1 / 2 / 3」点一键预设并填 `sk-...`（本地 Ollama 可留空） | 低成本高性价比或纯本地离线翻译 |
 
 <br />
 
@@ -145,39 +147,39 @@
 
 #### 2. 国内云与国际 API（16 款）
 
-| 服务 | 密钥格式 | 特性 |
-| :--- | :--- | :--- |
-| 有道智云 🗝️ | `appKey#appSecret[#vocabId]` | 支持领域选择与用户词表 |
-| 有道子曰 🗝️ | `appKey#appSecret` | 大模型翻译，支持流式与自定义指令 |
-| 百度翻译 🗝️ | `appid#key[#action]` | 支持术语库开关 |
-| 百度垂直领域 🗝️ | `appid#key#domain` | 支持学术、医药、电子、金融等领域 |
-| 腾讯云翻译 🗝️ | `secretId#secretKey[#region][#projectId]` | 支持地域、项目与术语库 |
-| 阿里云翻译 🗝️ | `accessKeyId#accessKeySecret[#endpoint]` | 支持通用版与专业版 |
-| 通义千问 Qwen-MT 🗝️ | `sk-...` | DashScope 接口，支持领域提示词 |
-| 火山翻译 (API) 🗝️ | `accessKeyId#accessKeySecret` | 火山引擎官方批量接口 |
-| 讯飞翻译 🗝️ | `AppID#ApiSecret#ApiKey` | 支持自研与小牛双引擎切换 |
-| 彩云小译 🗝️ | `token` | 支持批量翻译 |
-| 小牛翻译 🗝️ | `apikey` 或 `appId#apikey` | 支持术语词典、翻译记忆与自定义端点 |
-| DeepL (Free) 🗝️ | `authKey:fx[#glossary_id]` | 支持正式度与术语表 |
-| DeepL (Pro) 🗝️ | `authKey[#glossary_id]` | 支持自定义端点、正式度与术语表 |
-| 微软翻译 🗝️ | `subscriptionKey[#region]` | Azure Cognitive Services 批量接口 |
-| OpenL 🗝️ | `service1,service2#apikey` | OpenL 聚合翻译 |
-| WordsTalk 🗝️ | `Personal API Key` | 侧重学术润色与专业翻译 |
+| 服务 | 申请 / 控制台 | 密钥格式 | 特性 |
+| :--- | :--- | :--- | :--- |
+| 有道智云 🗝️ | [控制台 ↗](https://ai.youdao.com/console/) | `appKey#appSecret[#vocabId]` | 支持领域选择与用户词表 |
+| 有道子曰 🗝️ | [控制台 ↗](https://ai.youdao.com/console/) | `appKey#appSecret` | 大模型翻译，支持流式与自定义指令 |
+| 百度翻译 🗝️ | [开放平台 ↗](https://fanyi-api.baidu.com/manage/developer) | `appid#key[#action]` | 支持术语库开关 |
+| 百度垂直领域 🗝️ | [开放平台 ↗](https://fanyi-api.baidu.com/manage/developer) | `appid#key#domain` | 支持学术、医药、电子、金融等领域 |
+| 腾讯云翻译 🗝️ | [TMT ↗](https://console.cloud.tencent.com/tmt) · [密钥 ↗](https://console.cloud.tencent.com/cam/capi) | `secretId#secretKey[#region][#projectId]` | 支持地域、项目与术语库 |
+| 阿里云翻译 🗝️ | [MT ↗](https://mt.console.aliyun.com/) · [AK ↗](https://ram.console.aliyun.com/manage/ak) | `accessKeyId#accessKeySecret[#endpoint]` | 支持通用版与专业版 |
+| 通义千问 Qwen-MT 🗝️ | [百炼控制台 ↗](https://bailian.console.aliyun.com/?apiKey=1) | `sk-...` | DashScope 接口，支持领域提示词 |
+| 火山翻译 (API) 🗝️ | [控制台 ↗](https://console.volcengine.com/translate) · [密钥 ↗](https://console.volcengine.com/iam/keymanage/) | `accessKeyId#accessKeySecret` | 火山引擎官方批量接口 |
+| 讯飞翻译 🗝️ | [开放平台 ↗](https://console.xfyun.cn/services/its) | `AppID#ApiSecret#ApiKey` | 支持自研与小牛双引擎切换 |
+| 彩云小译 🗝️ | [开发者后台 ↗](https://dashboard.caiyunapp.com/) | `token` | 支持批量翻译 |
+| 小牛翻译 🗝️ | [开放平台 ↗](https://niutrans.com/cloud/account_info/info) | `apikey` 或 `appId#apikey` | 支持术语词典、翻译记忆与自定义端点 |
+| DeepL (Free) 🗝️ | [API Keys ↗](https://www.deepl.com/your-account/keys) | `authKey:fx[#glossary_id]` | 支持正式度与术语表 |
+| DeepL (Pro) 🗝️ | [API Keys ↗](https://www.deepl.com/your-account/keys) | `authKey[#glossary_id]` | 支持自定义端点、正式度与术语表 |
+| 微软翻译 🗝️ | [Azure Portal ↗](https://portal.azure.com/#create/Microsoft.CognitiveServicesTextTranslation) | `subscriptionKey[#region]` | Azure Cognitive Services 批量接口 |
+| OpenL 🗝️ | [OpenL API ↗](https://openl.club/api) | `service1,service2#apikey` | OpenL 聚合翻译 |
+| WordsTalk 🗝️ | [WordsTalk ↗](https://wordstalk.ai/) | `Personal API Key` | 侧重学术润色与专业翻译 |
 
 #### 3. 大模型与本地自建（12 款）
 
-| 服务 | 密钥 / 端点格式 | 特性 |
-| :--- | :--- | :--- |
-| ChatGPT 🗝️ | `sk-...` | 支持 Chat / Responses 接口、自定义 Prompt 与流式输出 |
-| AzureGPT 🗝️ | `Azure OpenAI API Key` | 支持自定义端点、部署名与 `api-version` |
-| Claude 🗝️ | `sk-ant-...` | 支持扩展思考与自定义 Prompt |
-| Gemini 🗝️ | `AIza...` | 原生接口，支持流式输出与思考预算 |
-| 自定义 GPT 1 / 2 / 3 🗝️ | 可选 API Key（Ollama 可留空） | 3 个独立槽位可改名，兼容 OpenAI / Anthropic / Ollama，内置 DeepSeek、OpenRouter、SiliconFlow、Moonshot、智谱、火山方舟预设 |
-| DeepLX (API) 📍 | 自填端点（如 `http://localhost:1188/translate`），可选 Token | 对接自建 DeepLX |
-| LibreTranslate 📍 | 默认 `http://localhost:5000`，可选 API Key | 开源自建翻译服务 |
-| MTranServer 📍 | 默认 `http://localhost:8989/translate`，可选 Token | 支持 v3+ 语言码 |
-| NLLB 📍 | `nllb-api` (`:7860`) / `nllb-serve` (`:6060`) | Meta NLLB 本地部署 |
-| Pot 📍 | 默认 `http://127.0.0.1:60828` | 联动推送到本地 Pot 桌面端 |
+| 服务 | 控制台 / 项目主页 | 密钥 / 端点格式 | 特性 |
+| :--- | :--- | :--- | :--- |
+| ChatGPT 🗝️ | [OpenAI Keys ↗](https://platform.openai.com/api-keys) | `sk-...` | 支持 Chat / Responses 接口、自定义 Prompt 与流式输出 |
+| AzureGPT 🗝️ | [Azure OpenAI ↗](https://oai.azure.com/) | `Azure OpenAI API Key` | 支持自定义端点、部署名与 `api-version` |
+| Claude 🗝️ | [Anthropic ↗](https://console.anthropic.com/settings/keys) | `sk-ant-...` | 支持扩展思考与自定义 Prompt |
+| Gemini 🗝️ | [Google AI Studio ↗](https://aistudio.google.com/apikey) | `AIza...` | 原生接口，支持流式输出与思考预算 |
+| 自定义 GPT 1 / 2 / 3 🗝️ | [DeepSeek ↗](https://platform.deepseek.com/api_keys) · [硅基流动 ↗](https://cloud.siliconflow.cn/account/ak) · [OpenRouter ↗](https://openrouter.ai/keys) · [Kimi ↗](https://platform.moonshot.cn/console/api-keys) · [智谱 ↗](https://open.bigmodel.cn/usercenter/apikeys) · [火山方舟 ↗](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey) · [Ollama ↗](https://ollama.com/download) | 可选 API Key（Ollama 可留空） | 3 个独立槽位可改名，兼容 OpenAI / Anthropic / Ollama，支持一键预填常用平台 |
+| DeepLX (API) 📍 | [DeepLX GitHub ↗](https://github.com/OwO-Network/DeepLX) | 自填端点（如 `http://localhost:1188/translate`），可选 Token | 对接自建 DeepLX |
+| LibreTranslate 📍 | [LibreTranslate ↗](https://github.com/LibreTranslate/LibreTranslate) | 默认 `http://localhost:5000`，可选 API Key | 开源自建翻译服务 |
+| MTranServer 📍 | [MTranServer ↗](https://github.com/xxnuo/MTranServer) | 默认 `http://localhost:8989/translate`，可选 Token | 支持 v3+ 语言码 |
+| NLLB 📍 | [NLLB API ↗](https://github.com/winstxnhdw/nllb-api) | `nllb-api` (`:7860`) / `nllb-serve` (`:6060`) | Meta NLLB 本地部署 |
+| Pot 📍 | [Pot 官网 ↗](https://pot-app.com/) | 默认 `http://127.0.0.1:60828` | 联动推送到本地 Pot 桌面端 |
 
 #### 4. 专业词典（9 款）
 
@@ -212,10 +214,11 @@
 | 动作 | 入口 |
 | :--- | :--- |
 | 打开翻译侧栏 | 点击底部状态栏，或通过命令面板运行「打开翻译面板」 |
+| 查看新手帮助与功能指南 | 点击侧栏顶部 `?`、对比页 `?`、划词弹窗 `⋯` →「使用帮助」，或命令面板搜索「使用帮助」 |
 | 快速切换引擎 | 右键底部状态栏，或点击划词弹窗顶部「引擎 · 语种」胶囊 |
-| 一键直达插件设置 | 点击弹窗、侧栏或对比页中的齿轮图标（⚙️） |
-| 自定义全局快捷键 | 默认不抢占原生按键；可在「设置 → 墨译 → 高级」中自由绑定划词、侧栏与对比页快捷键 |
-| 批量管理全部密钥 / 导入导出配置 | 在设置页点击「管理全部 API 密钥」或使用 JSON 导入导出，迁移设备一步到位 |
+| 打开墨译设置中心 | 点击弹窗、侧栏或对比页中的齿轮图标（⚙️），支持「应用不关窗」与未保存提醒 |
+| 切换无打扰划词模式 | 在「设置中心 → 划词与触发」选择「悬浮图标（悬停/点击）」或「修饰键触发（Alt/Ctrl/Shift）」 |
+| 批量管理全部密钥 / 导入导出配置 | 在设置页点击「管理全部服务密钥」或使用 JSON 导入导出，迁移设备一步到位 |
 
 <br />
 

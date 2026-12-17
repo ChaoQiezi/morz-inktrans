@@ -18,6 +18,7 @@ import {
   renderTaskResultContent,
   copyText,
 } from "./dom.js";
+import { notifyPlugin } from "./overlay.js";
 
 const PANEL_ID = "translate";
 const RATIO_STORAGE_KEY = "panel_ratio";
@@ -103,14 +104,10 @@ function makeI18nHelper(i18n, ctx) {
 }
 
 function notify(ctx, msg, kind = "info", timeout) {
-  try {
-    ctx?.ui?.notice?.(String(msg || ""), {
-      kind,
-      timeout: timeout ?? (kind === "error" ? 5000 : 3000),
-    });
-  } catch {
-    // 忽略宿主通知异常
-  }
+  notifyPlugin(ctx, String(msg || ""), {
+    kind,
+    timeout: timeout ?? (kind === "error" ? 5000 : 3000),
+  });
 }
 
 function getServiceLabel(services, serviceId, settings, i18n) {
@@ -310,7 +307,26 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
 
     const root = el("div", { class: "mzt-panel" });
 
-    // ── 0. 顶部极简墨译品牌条 + 一键直达完整设置按钮 ⚙️ ──
+    // ── 0. 顶部极简墨译品牌条 + 使用帮助 ? + 一键直达完整设置按钮 ⚙️ ──
+    const helpBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-icon-btn mzt-help-btn",
+        title: L("btn.openHelpTip", "使用帮助与新手指南", "User Guide & Help"),
+        aria: { label: L("btn.openHelp", "使用帮助", "Help") },
+        on: {
+          click: () => {
+            const fn = actions.onOpenHelp || actions.openHelp;
+            if (typeof fn === "function") {
+              void Promise.resolve(fn()).catch((err) => notify(ctx, err?.message || String(err), "error"));
+            }
+          },
+        },
+      },
+      svgIcon("help", 14)
+    );
+
     const settingsBtn = el(
       "button",
       {
@@ -358,6 +374,13 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
         : null
     );
 
+    const brandActions = el(
+      "div",
+      { class: "mzt-row", style: { gap: "2px", flexShrink: "0" } },
+      helpBtn,
+      settingsBtn
+    );
+
     const brandHeader = el(
       "div",
       {
@@ -372,7 +395,7 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
         },
       },
       brandIdEl,
-      settingsBtn
+      brandActions
     );
 
     // ── 1. 顶部工具条（引擎行 + 语言行）──
@@ -1642,6 +1665,8 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
             lineHeight: cfg.lineHeight,
             tableLayout: false,
             showPlayBtn: cfg.showPlayBtn !== false,
+            progressiveDict: cfg.dictProgressiveDisclosure !== false,
+            settings: cfg,
             onPlayAudio: (url) => {
               void rt?.playAudio?.(url).catch((e) =>
                 notify(ctx, e?.message || String(e), "error")
@@ -1664,6 +1689,15 @@ export function createPanelController({ ctx, rt, services, i18n, actions = {} } 
             onCancel: () => rt?.cancelActiveTask?.(),
             onOpenSettings: () => (actions.onOpenSettings || actions.openSettings)?.(),
             onSwitchService: () => actions.openServiceQuickPick?.(),
+            onSwitchFree: async () => {
+              await rt?.saveSettings?.({ translateService: "bing" });
+              state.viewedHistoryTask = null;
+              if (task?.id && task.origin !== "history") {
+                void rt?.retryTask?.(task.id, { service: "bing", noCache: true });
+              } else {
+                void triggerTranslate({ bySentence: Boolean(task?.bySentence), noCache: true });
+              }
+            },
             onTranslateNow: () => {
               void triggerTranslate({ bySentence: Boolean(task?.bySentence), noCache: false });
             },

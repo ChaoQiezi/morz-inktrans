@@ -991,16 +991,49 @@ export function parseMarkdownBlocks(content) {
 }
 
 const MD_STRUCTURAL_LINE_RE =
-  /^[ \t]*(?:#{1,6}[ \t]|>[ \t]?|[-*+][ \t]|\d+[.)][ \t]|\||```|~~~|\$\$|(?:-{3,}|\*{3,}|_{3,})[ \t]*$)/;
+  /^[ \t]*(?:#{1,6}[ \t]|>[ \t]?|[-*+•◦▪▸‣][ \t]|\d+[.)][ \t]|[（(][a-zA-Z0-9一二三四五六七八九十]+[）)][ \t]|\||```|~~~|\$\$|(?:-{3,}|\*{3,}|_{3,}|={3,})[ \t]*$)/;
 
 const SENTENCE_END_RE = /[.!?:;。！？：；…»”"'\])]\s*$/;
+const ACADEMIC_ABBREV_END_RE =
+  /(?:^|[\s(])(?:e\.g|i\.e|et\s+al|etc|vs|cf|al|fig|figs|eq|eqs|tab|ref|refs|sec|ch|chap|vol|no|nos|pp|p|dr|mr|mrs|ms|prof|st|inc|ltd|dept|univ|approx|resp|est|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.$/i;
+const GENUINE_HYPHEN_PREFIX_RE =
+  /(?:^|[\s([{"'“‘])(?:self|non|pre|post|multi|anti|sub|super|inter|intra|cross|high|low|long|short|well|real|full|half|mid|semi|co|re|ex|pro|anti|quasi|pseudo|meta|micro|macro|nano|bio|geo|eco|auto|two|three|four|state|end|open|free|fine|wide|time|data|deep|zero|one|e|x|t|n)-$/i;
 const CJK_TAIL_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]$/;
 const CJK_HEAD_RE = /^[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/;
+const PDF_SECTION_HEADING_RE =
+  /^(?:(?:\d+(?:\.\d+)*\.?|[IVX]+\.)\s+[A-Z\u4e00-\u9fff]|(?:Abstract|Introduction|Background|Methods?|Methodology|Results?|Discussion|Conclusion|Conclusions|References|Acknowledgments?|Appendix|Keywords?|摘要|引言|方法|结果|讨论|结论|参考文献)\b)/;
+const PDF_CAPTION_START_RE = /^(?:Fig(?:ure|\.)?|Table|Tab\.|Algorithm|Eq(?:uation|\.)?|Scheme|图|表)\s*\d+/i;
+const PDF_PAGE_NOISE_RE =
+  /^(?:[-–—·•\s]*\d{1,4}[-–—·•\s]*|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|\d+\s*\/\s*\d+|第\s*\d+\s*页(?:\s*共\s*\d+\s*页)?)$/i;
+
+const PDF_LIGATURE_MAP = {
+  "\uFB00": "ff",
+  "\uFB01": "fi",
+  "\uFB02": "fl",
+  "\uFB03": "ffi",
+  "\uFB04": "ffl",
+  "\uFB05": "st",
+  "\uFB06": "st",
+  "\u0132": "IJ",
+  "\u0133": "ij",
+};
+
+const PDF_LIGATURE_RE = /[\uFB00-\uFB06\u0132\u0133]/g;
+
+/**
+ * 判断一行尾部是否真正构成句末（排除 e.g. / i.e. / et al. / Fig. / Eq. / Dr. 等学术缩写）
+ */
+function isRealSentenceEnd(lineTrimmed) {
+  if (!SENTENCE_END_RE.test(lineTrimmed)) return false;
+  if (ACADEMIC_ABBREV_END_RE.test(lineTrimmed)) return false;
+  return true;
+}
 
 /**
  * 智能合并学术 PDF / 排版复制引入的句中硬换行：
  * - 严格保留空行分段、围栏代码块、数学公式块（$$...$$）、标题、列表、引用、表格；
- * - 自动修复英文断词连字符（如 "vege-\ntation" -> "vegetation"）；
+ * - 自动修复英文断词连字符（含 - / ‐ / ‑ / − / 软连字符），同时保留 self-attention 等真实复合词连字符；
+ * - 识别 e.g. / et al. / Fig. / Eq. 等学术缩写，避免误断句；
  * - 仅合并非句末标点结尾的相邻普通正文行，避免翻译把半截英文翻碎。
  */
 export function mergePdfLineBreaks(str) {
@@ -1062,14 +1095,31 @@ export function mergePdfLineBreaks(str) {
       continue;
     }
 
-    // 英文 PDF 断词连字符（"vege-" + "tation" -> "vegetation"）
-    if (/[A-Za-z]{2,}-$/.test(prevTrim) && /^[a-z]/.test(trimmed)) {
+    // 明显的下一段标题 / 图表题注起点：保留换行不黏连
+    if ((PDF_CAPTION_START_RE.test(trimmed) || PDF_SECTION_HEADING_RE.test(trimmed)) && isRealSentenceEnd(prevTrim)) {
+      out.push(line);
+      continue;
+    }
+
+    // 软连字符断词（U+00AD）：总是无缝拼接
+    if (prevTrim.endsWith("\u00AD") && /^[A-Za-z]/.test(trimmed)) {
       out[out.length - 1] = prevTrim.slice(0, -1) + trimmed;
       continue;
     }
 
-    // 句末标点结尾则保留原换行
-    if (SENTENCE_END_RE.test(prevTrim)) {
+    // 英文 PDF 断词连字符（"vege-" + "tation" -> "vegetation"），但保护 self-attention / non-linear 等真实复合前缀
+    if (/[A-Za-z]{2,}[-‐‑−]$/.test(prevTrim) && /^[a-z]/.test(trimmed)) {
+      const normalizedPrev = prevTrim.slice(0, -1) + "-";
+      if (GENUINE_HYPHEN_PREFIX_RE.test(normalizedPrev)) {
+        out[out.length - 1] = normalizedPrev + trimmed;
+      } else {
+        out[out.length - 1] = prevTrim.slice(0, -1) + trimmed;
+      }
+      continue;
+    }
+
+    // 真实句末标点结尾则保留原换行（排除 Fig. / et al. / e.g. 等缩写）
+    if (isRealSentenceEnd(prevTrim)) {
       out.push(line);
       continue;
     }
@@ -1080,6 +1130,116 @@ export function mergePdfLineBreaks(str) {
   }
 
   return out.join("\n");
+}
+
+/**
+ * 学术 PDF 文本深度清洗与重构（综合 zotero-pdf-translate / PDFMathTranslate / pdftotext++ / docpluck 实践）：
+ * 1. 展开连字（ﬁ/ﬂ/ﬀ/ﬃ/ﬄ）与修复 LaTeX 拆分连字空格（coe ffi cient → coefficient）；
+ * 2. 清除软连字符（\u00AD）、零宽字符与异常排版空白（NBSP / Hair Space）；
+ * 3. 修复跨行与行内被空格撕裂的英文断词（imple- ment → implement），同时保护真实复合词（self-attention）；
+ * 4. 过滤跨页选区夹带的孤立页码行（Page 12 of 34 / - 12 -）；
+ * 5. 修复中文 PDF 常见的异常单字间空格（"这 是 测 试" → "这是测试"）；
+ * 6. 规范化标点与引用括号间距（"[ 1 , 2 ]" → "[1, 2]"、"word ," → "word,"），再合并句中硬换行。
+ */
+export function optimizePdfText(str) {
+  if (typeof str !== "string" || !str) return "";
+
+  let out = str.replace(/\r\n?/g, "\n");
+
+  // 1. 展开常见 PDF 排版连字
+  out = out.replace(PDF_LIGATURE_RE, (ch) => PDF_LIGATURE_MAP[ch] || ch);
+
+  // 2. 清除零宽字符与 BOM；将非断行/窄空格统一为普通空格（保留 \n 和 \t）
+  out = out
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F]/g, " ");
+
+  // 3. 软连字符（\u00AD）后跟换行直接合拢，其余孤立软连字符剔除
+  out = out.replace(/\u00AD[ \t]*\n[ \t]*/g, "").replace(/\u00AD/g, "");
+
+  // 4. 过滤多行跨页选区中间夹带的孤立页码行（绝不误删单行选中数字）
+  const rawLines = out.split("\n");
+  if (rawLines.length >= 3) {
+    const filtered = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const cur = rawLines[i].trim();
+      const prevNonEmpty = i > 0 ? rawLines[i - 1].trim() : "";
+      const nextNonEmpty = i + 1 < rawLines.length ? rawLines[i + 1].trim() : "";
+      if (
+        cur &&
+        prevNonEmpty &&
+        nextNonEmpty &&
+        PDF_PAGE_NOISE_RE.test(cur) &&
+        /\p{L}/u.test(prevNonEmpty) &&
+        /\p{L}/u.test(nextNonEmpty)
+      ) {
+        continue;
+      }
+      filtered.push(rawLines[i]);
+    }
+    out = filtered.join("\n");
+  }
+
+  // 5. 修复 PDF.js 拆散连字引入的词内空格（例如 "signi fi cant"、"coe ffi cient"、"di ff erent"）
+  out = out.replace(/([A-Za-z]{2,})[ \t]+(ff[il]?|fi|fl)[ \t]+([a-z]{2,})/g, "$1$2$3");
+
+  // 6. 合并句中硬换行与跨行断词连字符
+  out = mergePdfLineBreaks(out);
+
+  // 7. 修复行内被空格撕裂的断词连字符（例如 "imple- ment" -> "implement"），但保护复合词前缀与短语破折号
+  out = out.replace(/\b([A-Za-z]{3,})[-‐‑][ \t]+([a-z]{2,})\b/g, (match, left, right) => {
+    if (GENUINE_HYPHEN_PREFIX_RE.test(`${left}-`)) {
+      return `${left}-${right}`;
+    }
+    // 右侧为常见独立介词/连词/冠词时，多为破折号停顿而非断词，保守保留
+    if (/^(?:and|or|to|of|in|on|at|by|for|with|from|the|a|an|is|are|was|were|be|as|that|which|but|not)$/i.test(right)) {
+      return match;
+    }
+    return `${left}${right}`;
+  });
+
+  // 8. 修复中文 PDF 异常字间空格（仅当单行内连续出现多处「汉字 汉字」且明显为 PDF 字距拆分时清理）
+  out = out
+    .split("\n")
+    .map((line) => {
+      const cjkGapMatches = line.match(/[\u4e00-\u9fff][ \t]+(?=[\u4e00-\u9fff])/g);
+      let nextLine = line;
+      if (cjkGapMatches && cjkGapMatches.length >= 2) {
+        nextLine = nextLine.replace(/([\u4e00-\u9fff])[ \t]+(?=[\u4e00-\u9fff])/g, "$1");
+      }
+      // 清除中文标点前后的多余空格
+      nextLine = nextLine.replace(/[ \t]+([，。；：！？、）】》」』])/g, "$1");
+      nextLine = nextLine.replace(/([，。；：！？、）】》」』])[ \t]+(?=[\u4e00-\u9fff])/g, "$1");
+      nextLine = nextLine.replace(/([（【《「『])[ \t]+/g, "$1");
+      // 规范化英文标点前多余空格与引用方括号空格（"[ 1 , 2 ]" -> "[1, 2]"）
+      nextLine = nextLine.replace(/(\S)[ \t]+([,.;:!?])(?=\s|$|[)\]"'])/g, "$1$2");
+      nextLine = nextLine.replace(/\[[ \t]*(\d+(?:[ \t]*[,–—-][ \t]*\d+)*)[ \t]*\]/g, (_, inner) => {
+        const cleanInner = inner.replace(/[ \t]*,[ \t]*/g, ", ").replace(/[ \t]*([–—-])[ \t]*/g, "$1");
+        return `[${cleanInner}]`;
+      });
+      // 折叠正文内部连续多空格（保留行首缩进）
+      nextLine = nextLine.replace(/(\S)[ \t]{2,}/g, "$1 ");
+      return nextLine.trimEnd();
+    })
+    .join("\n");
+
+  // 9. 折叠 3 个以上连续空行为标准段落空行
+  out = out.replace(/\n{3,}/g, "\n\n");
+
+  return out.trim();
+}
+
+/**
+ * 纯文本（.txt）选中内容优化：合并固定列宽（如 72/80 列）造成的句中硬换行，保留空行段落与缩进列表。
+ */
+export function optimizePlainText(str) {
+  if (typeof str !== "string" || !str) return "";
+  let out = str
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, "")
+    .replace(/\u00A0/g, " ");
+  out = mergePdfLineBreaks(out);
+  return out.replace(/\n{3,}/g, "\n\n").trim();
 }
 
 const PURE_MD_IMAGE_RE = /^!\[(?:[^\]\n\\]|\\.)*\]\((?:[^()\n\\]|\\.|\([^()\n]*\))+\)$/;

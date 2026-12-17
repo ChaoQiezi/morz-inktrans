@@ -5,7 +5,7 @@
     "zh": "墨译",
     "en": "InkTrans"
   },
-  "version": "2.2.1",
+  "version": "2.3.0",
   "description": "Morz 划词翻译与多引擎对照插件：极简浮窗、48 个翻译与词典引擎（含 有道智云/百度/腾讯/阿里/DeepL/主流大模型）、公式保护与整篇双语翻译。",
   "descriptionI18n": {
     "zh": "Morz 划词翻译与多引擎对照插件：极简浮窗、48 个翻译与词典引擎（含 有道智云/百度/腾讯/阿里/DeepL/主流大模型）、公式保护与整篇双语翻译。",
@@ -16,7 +16,7 @@
   "author": "ChaoQiezi",
   "repo": "ChaoQiezi/morz-inktrans",
   "homepage": "https://github.com/ChaoQiezi/morz-inktrans",
-  "changelog": "v2.2.1: 修复弹窗在屏幕底部/边缘越界不可见问题；新增短句紧凑、长段舒展的分档自适应尺寸；新增译文 LaTeX 公式与 Markdown 富渲染；彻底拦截点击图片/公式/链接/代码块时的误弹窗。",
+  "changelog": "v2.3.0: 支持表格单元格、PDF 与 TXT 划词翻译并深度优化 PDF 双栏/连字/断词文本；新增悬浮图标与修饰键两种防打扰触发方式；词典弹窗升级层层递进展示；新增分标签设置中心（含应用不关窗、未保存确认、各引擎 API 控制台一键直达）与内置新手帮助；彻底修复设置界面排版重叠、弹窗被设置遮挡及底部通知被遮挡等层级问题。",
   "sdk": 1,
   "main": "main.js",
   "styles": "styles.css",
