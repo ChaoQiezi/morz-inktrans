@@ -10,7 +10,7 @@
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-2.3.0-C85A32?style=flat-square" alt="version 2.3.0" /></a>
   <img src="https://img.shields.io/badge/engines-39_翻译_+_9_词典-2D3748?style=flat-square" alt="48 engines" />
   <img src="https://img.shields.io/badge/Morz-桌面端_%26_Web-334155?style=flat-square" alt="Morz Desktop & Web" />
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4B5563?style=flat-square" alt="MIT License" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-B91C1C?style=flat-square" alt="MIT + NO CLAUDE License (MITNC-1.0)" /></a>
 </p>
 
 <p>
@@ -205,7 +205,7 @@
 
 - **API 密钥仅存本机系统钥匙串**：全部密钥均交由 Morz 宿主安全钥匙串保存（Windows 凭据管理器 / macOS Keychain），本地不落明文配置，也不会随普通设置同步外泄；导出配置 JSON 时自动剔除全部密钥。
 - **请求直连所选服务商，无中间服务器**：你划选的文本与待译段落仅直接发送到你当前启用的翻译接口，插件不包含任何埋点统计、遥测上报或第三方中转。
-- **纯净代码，透明可审**：零远程动态脚本加载、不读取无关系统文件，全部源码以 MIT 协议公开，也支持搭配 Ollama、LibreTranslate、MTranServer 等本地引擎实现完全离线翻译。
+- **纯净代码，透明可审**：零远程动态脚本加载、不读取无关系统文件，全部源码以 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE) 协议公开，也支持搭配 Ollama、LibreTranslate、MTranServer 等本地引擎实现完全离线翻译。
 
 <br />
 
@@ -257,4 +257,4 @@ npm run test:all   # 运行全量单元测试与宿主环境模拟测试
 
 ---
 
-<sub>致谢：感谢 <a href="https://morz.app">Morz（墨与纸）</a> 提供优雅克制的知识库平台；交互与多引擎思路亦受到 <a href="https://github.com/windingwind/zotero-pdf-translate">zotero-pdf-translate</a> 的启发。本项目基于 <a href="LICENSE">MIT License</a> 开源。</sub>
+<sub>致谢：感谢 <a href="https://morz.app">Morz（墨与纸）</a> 提供优雅克制的知识库平台；交互与多引擎思路亦受到 <a href="https://github.com/windingwind/zotero-pdf-translate">zotero-pdf-translate</a> 的启发。本项目采用 <a href="LICENSE">MIT + NO CLAUDE License (MITNC-1.0)</a> 协议发布（除 Anthropic, PBC 及其关联方与 Claude 系列产品外，其余个人与组织均享有 MIT 同等权限）。</sub>
