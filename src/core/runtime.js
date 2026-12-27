@@ -3,6 +3,11 @@ import * as languagesMod from "./languages.js";
 import * as textMod from "./text.js";
 import { isPermissionDeniedError } from "./http.js";
 import {
+  createTranslationCache,
+  buildCacheKey,
+  normalizeCacheText,
+} from "./cache.js";
+import {
   DEFAULT_SETTINGS,
   SECRET_KEY_PREFIX,
   normalizeSettings,
@@ -10,7 +15,6 @@ import {
 } from "./settings.js";
 import * as defaultServicesMod from "../services/index.js";
 
-const CACHE_STORAGE_KEY = "translation_cache";
 const HISTORY_STORAGE_KEY = "translation_history";
 const USAGE_STATS_STORAGE_KEY = "usage_stats";
 const ONBOARDING_STORAGE_KEY = "onboarding_seen";
@@ -221,9 +225,33 @@ function serviceConfigFingerprint(serviceId, cfg) {
   return parts.join("|");
 }
 
-function makeCacheKey({ service, isDict, from, to, raw, cfg }) {
-  const fp = isDict && service !== "llmdict" ? "dict" : serviceConfigFingerprint(service, cfg);
-  return `${service}\u0000${isDict ? "D" : "S"}\u0000${from}\u0000${to}\u0000${fp}\u0000${raw}`;
+function resolveCacheFingerprint({ service, isDict, cfg }) {
+  return isDict && service !== "llmdict" ? "dict" : serviceConfigFingerprint(service, cfg);
+}
+
+function awaitWithSignal(promise, signal, onCancel) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    onCancel?.();
+    return Promise.reject(makeAbortError());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      onCancel?.();
+      reject(makeAbortError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
 }
 
 function applyStripResult(text, cfg) {
@@ -277,7 +305,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
   const svc = services || defaultServicesMod;
   const listeners = new Map();
   const serviceCacheMap = new Map();
-  const cache = new Map();
+  const inFlightRequests = new Map();
   const queue = [];
   let history = [];
   let settings = normalizeSettings({}, ctx);
@@ -294,7 +322,6 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
   let activeAbortController = null;
   const columnAbortControllers = new Map();
   const activeTimers = new Set();
-  let cachePersistTimer = null;
   let historyPersistTimer = null;
 
   // 单轨音频管理
@@ -335,6 +362,23 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
       activeTimers.delete(id);
     }
   };
+
+  const resolveServiceCostTier = (serviceId) => {
+    const def = typeof svc.getService === "function" ? svc.getService(serviceId) : null;
+    if (!def) return 0;
+    if (def.needsSecret || def.group >= 2) return 2;
+    if (def.requireExternalConfig || def.group === 1) return 1;
+    return 0;
+  };
+
+  const translationCache = createTranslationCache({
+    ctx,
+    resolveTier: resolveServiceCostTier,
+    normalizeLangCode: languagesMod.normalizeLangCode,
+    guessLanguage: languagesMod.guessLanguage,
+    scheduleTimer,
+    cancelTimer,
+  });
 
   // ── 事件总线 ──
   const on = (event, fn) => {
@@ -385,30 +429,6 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
   };
 
   // ── 持久化存储（cache & history）──
-  const persistCacheNow = async () => {
-    cancelTimer(cachePersistTimer);
-    cachePersistTimer = null;
-    if (!ctx?.storage?.set) return;
-    try {
-      const entries = [];
-      for (const [k, v] of cache.entries()) {
-        entries.push([k, v]);
-      }
-      await ctx.storage.set(CACHE_STORAGE_KEY, entries);
-    } catch {
-      // 持久化失败不影响主流程
-    }
-  };
-
-  const schedulePersistCache = () => {
-    if (disposed || !ctx?.storage?.set) return;
-    cancelTimer(cachePersistTimer);
-    cachePersistTimer = scheduleTimer(() => {
-      cachePersistTimer = null;
-      void persistCacheNow();
-    }, PERSIST_DEBOUNCE_MS);
-  };
-
   const persistHistoryNow = async () => {
     cancelTimer(historyPersistTimer);
     historyPersistTimer = null;
@@ -429,13 +449,11 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     }, PERSIST_DEBOUNCE_MS);
   };
 
-  const pruneCache = (maxSize = settings.cacheSize) => {
-    const limit = Math.max(0, Number(maxSize) || 0);
-    while (cache.size > limit) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey === undefined) break;
-      cache.delete(oldestKey);
-    }
+  const syncCachePolicy = (cfgObj = settings) => {
+    translationCache.configure({
+      maxSize: cfgObj.cacheSize,
+      ttlDays: cfgObj.cacheTtlDays,
+    });
   };
 
   const pruneHistory = (maxSize = settings.historySize) => {
@@ -445,19 +463,14 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     }
   };
 
-  const loadPersistedDataOnce = async () => {
+  const loadPersistedDataOnce = async (cfgForInit = settings) => {
     if (storageLoaded || !ctx?.storage?.get) return;
     storageLoaded = true;
     try {
-      const savedCache = await ctx.storage.get(CACHE_STORAGE_KEY);
-      if (Array.isArray(savedCache)) {
-        for (const item of savedCache) {
-          if (Array.isArray(item) && typeof item[0] === "string" && item[1] && typeof item[1] === "object") {
-            cache.set(item[0], item[1]);
-          }
-        }
-        pruneCache(settings.cacheSize);
-      }
+      await translationCache.load({
+        maxSize: cfgForInit.cacheSize,
+        ttlDays: cfgForInit.cacheTtlDays,
+      });
     } catch {
       // 忽略损坏的缓存
     }
@@ -652,11 +665,30 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     emit("history", history);
   };
 
-  const clearCache = async () => {
-    cache.clear();
+  const clearCache = async (opts = {}) => {
     serviceCacheMap.clear();
-    await persistCacheNow();
-    emit("cache", { size: 0 });
+    await translationCache.clear(opts);
+    emit("cache", translationCache.getStats());
+  };
+
+  const getCacheStats = () => translationCache.getStats();
+
+  const pruneExpiredCache = async () => {
+    const res = await translationCache.pruneExpiredNow();
+    emit("cache", translationCache.getStats());
+    return res;
+  };
+
+  const exportCacheJson = () => translationCache.exportJson();
+
+  const importCacheJson = async (jsonStr) => {
+    const res = await translationCache.importJson(jsonStr);
+    emit("cache", translationCache.getStats());
+    return res;
+  };
+
+  const flushCacheNow = async () => {
+    await translationCache.persistNow();
   };
 
   const clearHistory = async () => {
@@ -692,10 +724,10 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
       ? normalizeSettings((await ctx?.settings?.get?.()) || {}, ctx)
       : await hydrateDefaultSettings(ctx);
     hydrated = true;
-    await loadPersistedDataOnce();
+    await loadPersistedDataOnce(next);
     if (seq !== readSeq || disposed) return settings;
     settings = next;
-    pruneCache(settings.cacheSize);
+    syncCachePolicy(settings);
     pruneHistory(settings.historySize);
     emit("settings", settings);
     return settings;
@@ -712,7 +744,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
       await ctx.settings.set(cleanPatch);
     }
     settings = normalizeSettings({ ...settings, ...cleanPatch }, ctx);
-    pruneCache(settings.cacheSize);
+    syncCachePolicy(settings);
     pruneHistory(settings.historySize);
     emit("settings", settings);
     return settings;
@@ -960,50 +992,114 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
         continue;
       }
 
-      // 缓存命中检查（每个候选者在发网前先查缓存）
-      const cacheKey =
-        !isBatch && !opts.noCache && cfg.cacheSize > 0
-          ? makeCacheKey({
-              service: cand.id,
-              isDict: cand.isDict,
-              from,
-              to,
-              raw: cand.isDict ? cand.word : raw,
-              cfg,
-            })
-          : null;
+      // 长效缓存指纹与查询（支持单句、词典、以及批量数组按句局部命中）
+      const cacheFp = resolveCacheFingerprint({
+        service: cand.id,
+        isDict: cand.isDict,
+        cfg,
+      });
+      const cacheRaw = cand.isDict ? cand.word : raw;
+      const canReadCache = !opts.noCache && cfg.cacheSize > 0;
+      const canWriteCache = !opts.skipCacheWrite && cfg.cacheSize > 0;
 
-      if (cacheKey && cache.has(cacheKey)) {
-        const hit = cache.get(cacheKey);
-        // LRU 刷新位置
-        cache.delete(cacheKey);
-        cache.set(cacheKey, hit);
-        return {
-          status: "done",
-          skipped: false,
-          text: hit.text || "",
-          dict: hit.dict || null,
+      if (!isBatch && canReadCache) {
+        const hit = translationCache.get({
           service: cand.id,
-          requestedService: primarySvcId,
+          isDict: cand.isDict,
           from,
           to,
-          detectedFrom: hit.detectedFrom || null,
-          fallbackUsed: !cand.isDict && cand.id !== primarySvcId,
-          fromCache: true,
-          isDict: Boolean(hit.dict),
-        };
+          fp: cacheFp,
+          raw: cacheRaw,
+        });
+        if (hit) {
+          return {
+            status: "done",
+            skipped: false,
+            text: hit.text || "",
+            dict: hit.dict || null,
+            service: cand.id,
+            requestedService: primarySvcId,
+            from,
+            to,
+            detectedFrom: hit.detectedFrom || null,
+            fallbackUsed: !cand.isDict && cand.id !== primarySvcId,
+            fromCache: true,
+            cacheHitCount: hit.hitCount || 1,
+            isDict: Boolean(hit.dict),
+          };
+        }
+      }
+
+      // 批量数组按句级缓存查表：全命中直接 0 请求返回；部分命中仅发送未命中句给 API！
+      let batchCachedTexts = null;
+      let batchMissIndices = null;
+      let batchDetectedFrom = null;
+      let batchCacheHits = 0;
+
+      if (isBatch && !cand.isDict && rawTexts && canReadCache) {
+        batchCachedTexts = new Array(rawTexts.length);
+        batchMissIndices = [];
+        for (let i = 0; i < rawTexts.length; i++) {
+          const segRaw = rawTexts[i];
+          if (!segRaw) {
+            batchCachedTexts[i] = "";
+            continue;
+          }
+          const segHit = translationCache.get({
+            service: cand.id,
+            isDict: false,
+            from,
+            to,
+            fp: cacheFp,
+            raw: segRaw,
+          });
+          if (segHit) {
+            batchCachedTexts[i] = segHit.text || "";
+            batchCacheHits++;
+            if (!batchDetectedFrom && segHit.detectedFrom) {
+              batchDetectedFrom = segHit.detectedFrom;
+            }
+          } else {
+            batchMissIndices.push(i);
+          }
+        }
+        if (batchMissIndices.length === 0) {
+          return {
+            status: "done",
+            skipped: false,
+            text: batchCachedTexts.join("\n"),
+            texts: batchCachedTexts,
+            dict: null,
+            service: cand.id,
+            requestedService: primarySvcId,
+            from,
+            to,
+            detectedFrom: batchDetectedFrom,
+            fallbackUsed: cand.id !== primarySvcId,
+            fromCache: true,
+            cacheHits: batchCacheHits,
+            isDict: false,
+          };
+        }
       }
 
       // Markdown / LaTeX 语法保护（仅用于句子翻译，不用于单词词典）
+      const activeBatchRawList =
+        isBatch && !cand.isDict && rawTexts
+          ? batchMissIndices
+            ? batchMissIndices.map((idx) => rawTexts[idx])
+            : rawTexts
+          : null;
+
       let payloadText = cand.isDict ? cand.word : raw;
-      let payloadTexts = rawTexts;
+      let payloadTexts = activeBatchRawList;
       let singleTokens = null;
       let batchTokens = null;
 
       if (!cand.isDict && useProtect) {
-        if (isBatch && rawTexts) {
+        if (isBatch && activeBatchRawList) {
           batchTokens = [];
-          payloadTexts = rawTexts.map((seg) => {
+          payloadTexts = activeBatchRawList.map((seg) => {
             const p = textMod.protectMarkdown(seg);
             batchTokens.push(p.tokens);
             return p.text;
@@ -1014,6 +1110,8 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           payloadText = p.text;
           singleTokens = p.tokens;
         }
+      } else if (isBatch && !cand.isDict && activeBatchRawList) {
+        payloadText = activeBatchRawList.join("\n");
       }
 
       const secret =
@@ -1032,20 +1130,86 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
             }
           : undefined;
 
-      const req = {
-        text: payloadText,
-        texts: isBatch && !cand.isDict ? payloadTexts : undefined,
-        from,
-        to,
-        secret,
-        settings: cfg,
-        signal: opts.signal,
-        onStream: wrappedOnStream,
-        docContext: cfg.attachDocContext ? opts.docContext : undefined,
-      };
+      // 相同非流式在途请求并发合并（避免连点或双界面重复消耗 API）
+      const canCoalesce =
+        !isBatch &&
+        !opts.noCache &&
+        !opts.overrideSettings &&
+        !wrappedOnStream &&
+        !(cfg.attachDocContext && opts.docContext) &&
+        cfg.cacheSize > 0;
+      const inFlightKey = canCoalesce
+        ? buildCacheKey({
+            service: cand.id,
+            isDict: cand.isDict,
+            from,
+            to,
+            fp: cacheFp,
+            normRaw: normalizeCacheText(cacheRaw),
+          })
+        : null;
 
       try {
-        const res = await svc.executeService(cand.id, req, env);
+        let res;
+        if (inFlightKey && inFlightRequests.has(inFlightKey)) {
+          const shared = inFlightRequests.get(inFlightKey);
+          shared.waiters++;
+          res = await awaitWithSignal(shared.promise, opts.signal, () => {
+            shared.waiters--;
+            if (shared.waiters <= 0) {
+              try {
+                shared.ac.abort();
+              } catch {
+                // ignore
+              }
+            }
+          });
+        } else if (inFlightKey) {
+          const sharedAc = new AbortController();
+          const sharedReq = {
+            text: payloadText,
+            texts: undefined,
+            from,
+            to,
+            secret,
+            settings: cfg,
+            signal: sharedAc.signal,
+            onStream: undefined,
+            docContext: cfg.attachDocContext ? opts.docContext : undefined,
+          };
+          const sharedPromise = Promise.resolve().then(() => svc.executeService(cand.id, sharedReq, env));
+          const shared = { promise: sharedPromise, ac: sharedAc, waiters: 1 };
+          inFlightRequests.set(inFlightKey, shared);
+          sharedPromise.finally(() => {
+            if (inFlightRequests.get(inFlightKey) === shared) {
+              inFlightRequests.delete(inFlightKey);
+            }
+          }).catch(() => {});
+          res = await awaitWithSignal(sharedPromise, opts.signal, () => {
+            shared.waiters--;
+            if (shared.waiters <= 0) {
+              try {
+                shared.ac.abort();
+              } catch {
+                // ignore
+              }
+            }
+          });
+        } else {
+          const req = {
+            text: payloadText,
+            texts: isBatch && !cand.isDict ? payloadTexts : undefined,
+            from,
+            to,
+            secret,
+            settings: cfg,
+            signal: opts.signal,
+            onStream: wrappedOnStream,
+            docContext: cfg.attachDocContext ? opts.docContext : undefined,
+          };
+          res = await svc.executeService(cand.id, req, env);
+        }
+
         if (opts.signal?.aborted) {
           throw makeAbortError();
         }
@@ -1074,14 +1238,18 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
             fromCache: false,
             isDict: Boolean(res.dict),
           };
-          if (cacheKey && cfg.cacheSize > 0) {
-            cache.set(cacheKey, {
+          if (canWriteCache) {
+            translationCache.set({
+              service: cand.id,
+              isDict: true,
+              from,
+              to,
+              fp: cacheFp,
+              raw: cacheRaw,
               text: out.text,
               dict: out.dict,
               detectedFrom: out.detectedFrom,
             });
-            pruneCache(cfg.cacheSize);
-            schedulePersistCache();
           }
           return out;
         }
@@ -1090,14 +1258,59 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
         let finalText = "";
         let finalTexts;
         if (isBatch && Array.isArray(res?.texts)) {
-          finalTexts = res.texts.map((item, idx) => {
+          const translatedSlice = res.texts.map((item, idx) => {
             const restored = batchTokens?.[idx]
               ? textMod.restoreMarkdown(String(item ?? ""), batchTokens[idx])
               : String(item ?? "");
             return applyStripResult(restored, cfg);
           });
+          if (batchMissIndices && batchCachedTexts) {
+            if (translatedSlice.length !== batchMissIndices.length) {
+              throw new Error(L("err.batchMismatch", "批量翻译返回句数不匹配", "Batch translation count mismatch"));
+            }
+            for (let j = 0; j < batchMissIndices.length; j++) {
+              const origIdx = batchMissIndices[j];
+              batchCachedTexts[origIdx] = translatedSlice[j];
+              if (canWriteCache && rawTexts[origIdx] && translatedSlice[j]) {
+                translationCache.set({
+                  service: cand.id,
+                  isDict: false,
+                  from,
+                  to,
+                  fp: cacheFp,
+                  raw: rawTexts[origIdx],
+                  text: translatedSlice[j],
+                  dict: null,
+                  detectedFrom: res?.detectedFrom || batchDetectedFrom || null,
+                });
+              }
+            }
+            finalTexts = batchCachedTexts;
+          } else {
+            finalTexts = translatedSlice;
+            if (canWriteCache && rawTexts && finalTexts.length === rawTexts.length) {
+              for (let i = 0; i < rawTexts.length; i++) {
+                if (rawTexts[i] && finalTexts[i]) {
+                  translationCache.set({
+                    service: cand.id,
+                    isDict: false,
+                    from,
+                    to,
+                    fp: cacheFp,
+                    raw: rawTexts[i],
+                    text: finalTexts[i],
+                    dict: null,
+                    detectedFrom: res?.detectedFrom || null,
+                  });
+                }
+              }
+            }
+          }
           finalText = finalTexts.join("\n");
         } else {
+          if (isBatch && batchMissIndices && batchCachedTexts) {
+            throw new Error(L("err.batchMismatch", "批量翻译未返回逐句数组", "Batch translation did not return texts array"));
+          }
           const rawTranslated = String(res?.text ?? "");
           const restored = singleTokens
             ? textMod.restoreMarkdown(rawTranslated, singleTokens)
@@ -1144,20 +1357,25 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           requestedService: primarySvcId,
           from,
           to,
-          detectedFrom: res?.detectedFrom || null,
+          detectedFrom: res?.detectedFrom || batchDetectedFrom || null,
           fallbackUsed: cand.id !== primarySvcId,
           fromCache: false,
+          cacheHits: isBatch ? batchCacheHits : 0,
           isDict: false,
         };
 
-        if (cacheKey && cfg.cacheSize > 0) {
-          cache.set(cacheKey, {
+        if (!isBatch && canWriteCache) {
+          translationCache.set({
+            service: cand.id,
+            isDict: false,
+            from,
+            to,
+            fp: cacheFp,
+            raw: cacheRaw,
             text: out.text,
             dict: null,
             detectedFrom: out.detectedFrom,
           });
-          pruneCache(cfg.cacheSize);
-          schedulePersistCache();
         }
         return out;
       } catch (err) {
@@ -1621,6 +1839,8 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
               task.service = batchRes.service || task.requestedService;
               task.detectedFrom = batchRes.detectedFrom || null;
               task.fallbackUsed = Boolean(batchRes.fallbackUsed);
+              task.fromCache = Boolean(batchRes.fromCache);
+              task.cacheHitCount = batchRes.cacheHits || 0;
               task.status = "done";
               task.mode = "bySentence";
               batchSucceeded = true;
@@ -1650,6 +1870,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
             }
           };
 
+          let seqCacheHits = 0;
           for (let i = 0; i < segments.length; i++) {
             if (seq !== runSeq || currentTask !== task || signal.aborted) return task;
             const pair = task.pairs[i];
@@ -1669,6 +1890,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
               if (seq !== runSeq || currentTask !== task || signal.aborted) return task;
               pair.dst = r.skipped ? "" : r.text || "";
               pair.status = "done";
+              if (r.fromCache) seqCacheHits++;
               task.service = r.service || task.service;
               if (!task.detectedFrom && r.detectedFrom) task.detectedFrom = r.detectedFrom;
               if (r.fallbackUsed) task.fallbackUsed = true;
@@ -1687,6 +1909,8 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           if (seq !== runSeq || currentTask !== task || signal.aborted) return task;
           task.result = task.pairs.map((p) => (p.dst || "") + (p.sep || "")).join("");
           task.mode = "bySentence";
+          task.fromCache = segments.length > 0 && seqCacheHits === segments.length;
+          task.cacheHitCount = seqCacheHits;
           const failedCount = task.partialErrors.length;
           if (failedCount === task.pairs.length) {
             task.status = "error";
@@ -1737,6 +1961,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           if (r.to) task.to = r.to;
           task.fallbackUsed = Boolean(r.fallbackUsed);
           task.fromCache = Boolean(r.fromCache);
+          task.cacheHitCount = r.cacheHitCount || 0;
           task.mode = r.dict ? "dict" : "sentence";
         }
       }
@@ -1972,7 +2197,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
   } = {}) => {
     const source = String(content ?? "");
     if (!source.trim()) {
-      return { output: source, translatedBlocks: 0, failedBlocks: 0 };
+      return { output: source, translatedBlocks: 0, failedBlocks: 0, cacheHits: 0 };
     }
 
     const blocks = textMod.parseMarkdownBlocks(source);
@@ -1986,6 +2211,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     let completed = 0;
     let translatedBlocks = 0;
     let failedBlocks = 0;
+    let cacheHits = 0;
     const isPureMode = mode === "replace" || mode === "translated" || mode === "pure";
     const outputParts = [];
 
@@ -1996,6 +2222,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
           total: translatableTotal,
           translatedBlocks,
           failedBlocks,
+          cacheHits,
           percent: translatableTotal > 0 ? Math.round((completed / translatableTotal) * 100) : 100,
         });
       } catch {
@@ -2038,6 +2265,9 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
 
         const translated = String(res?.text ?? "").trim();
         completed++;
+        if (res?.fromCache) {
+          cacheHits++;
+        }
         if (translated) {
           translatedBlocks++;
           if (isPureMode) {
@@ -2071,7 +2301,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     }
 
     const output = hasEmbeddedNewlines ? outputParts.join("") : outputParts.join("\n");
-    return { output, translatedBlocks, failedBlocks };
+    return { output, translatedBlocks, failedBlocks, cacheHits };
   };
 
   // ── 服务连通性测试 ──
@@ -2127,6 +2357,7 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
         allowFallback: false,
         forceUnconfigured: true,
         noCache: true,
+        skipCacheWrite: true,
         auto: false,
         overrideSettings: mergedCfg,
       });
@@ -2164,16 +2395,23 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     disposed = true;
     cancelActiveTask();
     stopAudio();
+    for (const shared of inFlightRequests.values()) {
+      try {
+        shared.ac.abort();
+      } catch {
+        // 忽略
+      }
+    }
+    inFlightRequests.clear();
+    translationCache.dispose();
     for (const id of [...activeTimers]) {
       clearTimeout(id);
     }
     activeTimers.clear();
-    cachePersistTimer = null;
     historyPersistTimer = null;
     usagePersistTimer = null;
     listeners.clear();
     serviceCacheMap.clear();
-    cache.clear();
     queue.length = 0;
     currentTask = null;
   };
@@ -2215,6 +2453,11 @@ export function createRuntime({ ctx, http, services, i18n } = {}) {
     setConcatMode,
     clearCurrentTask,
     clearCache,
+    getCacheStats,
+    pruneExpiredCache,
+    exportCacheJson,
+    importCacheJson,
+    flushCacheNow,
     clearHistory,
     removeHistoryItem,
     searchHistory,

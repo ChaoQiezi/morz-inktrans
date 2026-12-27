@@ -310,7 +310,8 @@ const DICT = {
     "独立对比窗口默认并发服务",
     "Default services for standalone comparison view",
   ],
-  "set.cacheSize": ["持久缓存最大条数", "Persistent cache size"],
+  "set.cacheSize": ["长效缓存容量（条）", "Long-term cache capacity"],
+  "set.cacheTtlDays": ["缓存保留时长（天）", "Cache retention (days)"],
   "set.historySize": ["翻译历史最大条数", "Translation history limit"],
   "set.hotkeyTranslate": ["快捷键：翻译当前选区", "Hotkey: Translate selection"],
   "set.hotkeyHelp": [
@@ -323,6 +324,12 @@ const DICT = {
     "Hotkey: Open InkTrans multi-engine comparison",
   ],
   "set.clearCacheAndHistory": ["缓存与历史维护", "Cache & history maintenance"],
+  "set.openSettingsCenter": ["墨译 · 统一设置中心", "InkTrans Settings Center"],
+  "btn.openSettingsCenter": ["打开墨译设置中心 ⚙️", "Open InkTrans Settings ⚙️"],
+  "set.openSettingsCenterHelp": [
+    "全部配置（48 引擎与密钥、防打扰划词触发、长效缓存管理、外观字号与快捷键）均已整合至墨译分标签设置中心，支持「应用」不关窗与未保存改动提醒。",
+    "All settings (48 engines & keys, selection triggers, long-term cache, UI & shortcuts) are unified in InkTrans's tabbed Settings Center with Apply-without-closing and unsaved-changes protection.",
+  ],
   "set.supportAuthor": ["支持墨译 (InkTrans)", "Support InkTrans"],
   "set.supportAuthorHelp": [
     "墨译完全免费开源、纯本地运行且无广告，欢迎请作者喝杯咖啡或给项目点个 Star。",

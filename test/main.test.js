@@ -2539,28 +2539,30 @@ describe("5E. 全部 9 个词典服务协议实测", () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe("6. 设置 Schema 与运行时调度", () => {
-  it("设置 Schema 合法性：零重复 auto、29 个密钥全为 password+secret:true、JSON 导入导出", async () => {
+  it("设置 Schema 合法性：极简 4 按钮宿主入口 + 29 个隐身钥匙串 secret:true 字段 + JSON 导入导出", async () => {
     assert.equal(S.SECRET_SERVICE_IDS.length, 29);
     assert.equal(S.SECRET_KEYS.length, 29);
 
     const ctx = createMockCtx();
-    const schema = S.buildSettingsSchema(ctx, { isZh: () => true });
+    let openedSettingsCenter = 0;
+    const schema = S.buildSettingsSchema(ctx, { isZh: () => true }, {
+      openSettingsCenter: async () => {
+        openedSettingsCenter++;
+      },
+    });
     const byKey = new Map(schema.map((f) => [f.key, f]));
 
-    const srcField = byKey.get("sourceLanguage");
-    const dstField = byKey.get("targetLanguage");
-    assert.equal(srcField.options.filter(([v]) => v === "auto").length, 1);
-    assert.equal(dstField.options.filter(([v]) => v === "auto").length, 0);
-
+    // 全部 29 个密钥必须注册为 password + secret:true 以保障 Morz OS 钥匙串路由
     for (const sk of S.SECRET_KEYS) {
       const f = byKey.get(sk);
       assert.ok(f, `缺少密钥设置项: ${sk}`);
       assert.equal(f.type, "password", `${sk} 必须为 password`);
       assert.equal(f.secret, true, `${sk} 必须标记 secret:true`);
+      assert.ok(f.showIf && byKey.has(f.showIf.key), `${sk} 必须带有效 showIf 且不悬空`);
     }
 
-    // 验证 Morz 宿主 HO() showIf 语义：首项为 translateService，切换为有道智云等服务时密钥字段直接紧随展开
-    assert.equal(schema[0].key, "translateService");
+    // 验证 Morz 宿主 HO() showIf 语义：原生插件设置页仅展示 4 个统一入口按钮，零重复单列表单，全部 29 个密钥槽位隐身
+    assert.equal(schema[0].key, "openSettingsCenter");
     const evalVisible = (values) => {
       const VO = (field) => {
         const v = values[field.key] ?? field.value;
@@ -2579,27 +2581,10 @@ describe("6. 设置 Schema 与运行时调度", () => {
         .map((f) => f.key);
     };
 
-    const visYoudao = evalVisible({ translateService: "youdaozhiyun" });
-    assert.ok(visYoudao.includes("secret_youdaozhiyun"));
-    assert.ok(visYoudao.includes("youdaozhiyunDomain"));
-    assert.ok(!visYoudao.includes("secret_chatgpt"));
-    assert.ok(visYoudao.indexOf("secret_youdaozhiyun") === visYoudao.indexOf("translateService") + 1);
-
-    const visLlmDict = evalVisible({ translateService: "bing", dictService: "llmdict" });
-    assert.ok(visLlmDict.includes("llmdictService"));
-    assert.ok(visLlmDict.includes("secret_llmdict"));
-
-    // 验证测试按钮测试实时 translateService 而非陈旧 configService
-    let testedTarget = null;
-    const schemaWithTest = S.buildSettingsSchema(ctx, { isZh: () => true }, {
-      testService: async (id) => {
-        testedTarget = id;
-        return { ok: true, elapsedMs: 1, sample: "你好" };
-      },
-    });
-    const testField = schemaWithTest.find((f) => f.key === "testCurrentService");
-    await testField.action({ translateService: "youdaozhiyun", secret_youdaozhiyun: "ak#sk" });
-    assert.equal(testedTarget, "youdaozhiyun");
+    const visibleKeys = evalVisible({});
+    assert.deepEqual(visibleKeys, ["openSettingsCenter", "openKeyManager", "openHelp", "supportAuthor"]);
+    await byKey.get("openSettingsCenter").action();
+    assert.equal(openedSettingsCenter, 1);
 
     const exported = S.exportSecretsJson({
       secret_youdaozhiyun: "ak#sk",
@@ -3237,14 +3222,18 @@ describe("6. 设置 Schema 与运行时调度", () => {
     const sfInfo = SL.getServiceConsoleInfo("customgpt2", { customgpt2Endpoint: "https://api.siliconflow.cn/v1" });
     assert.ok(sfInfo.url.includes("siliconflow.cn"));
 
-    // 原生 Schema 彻底移除易向左溢位遮挡左侧标签的 radio 控件，且包含 openServiceConsole & openHelp 按钮
+    // 原生 Schema 彻底移除易溢位 radio 与重复单列设置，仅保留统一设置中心入口 + 密钥/帮助/支持按钮
     const schema = S.buildSettingsSchema(createMockCtx(), null, {});
     const radioFields = schema.filter((f) => f.type === "radio");
     assert.equal(radioFields.length, 0, `Unexpected radio fields: ${radioFields.map((f) => f.key).join(",")}`);
-    assert.equal(schema.find((f) => f.key === "noteInsertMode")?.type, "select");
-    assert.equal(schema.find((f) => f.key === "openServiceConsole")?.type, "button");
+    assert.equal(schema.find((f) => f.key === "openSettingsCenter")?.type, "button");
+    assert.equal(schema.find((f) => f.key === "openKeyManager")?.type, "button");
     assert.equal(schema.find((f) => f.key === "openHelp")?.type, "button");
-    assert.equal(schema.find((f) => f.key === "selectionTriggerMode")?.type, "select");
+    assert.equal(schema.find((f) => f.key === "supportAuthor")?.type, "button");
+    assert.equal(S.DEFAULT_SETTINGS.cacheSize, 2000);
+    assert.equal(S.DEFAULT_SETTINGS.cacheTtlDays, 90);
+    assert.equal(S.normalizeSettings({ cacheSize: 99999, cacheTtlDays: -5 }, createMockCtx()).cacheSize, 20000);
+    assert.equal(S.normalizeSettings({ cacheSize: 99999, cacheTtlDays: -5 }, createMockCtx()).cacheTtlDays, 0);
 
     // 长期使用温和咖啡提示状态机：严格满足天数/次数阈值、支持休眠与永久静默且全生命周期硬上限 2 次
     const ctx = createMockCtx();
@@ -3275,6 +3264,203 @@ describe("6. 设置 Schema 与运行时调度", () => {
       // 点「不再提示」同样永久静默
       await rt.markSponsorPromptAction("dismiss", day40);
       assert.equal(rt.getUsageStats().dismissedForever, true);
+    } finally {
+      rt.dispose();
+    }
+  });
+
+  it("长效分片缓存：16 桶持久化与跨重启恢复 / v1→v2 无损迁移 / 滑动 TTL / 成本频次优先淘汰 / 语种与大小写桥接 / 批量局部命中 / 并发合并 / 导入导出", async () => {
+    const C = I.cache;
+    assert.ok(C && typeof C.createTranslationCache === "function");
+
+    // 1. 文本规范化与词典首字母大写保护（排除全大写缩写）
+    assert.equal(C.normalizeCacheText("  Hello   world.\r\n"), "Hello world.");
+    assert.equal(C.getDictLowercaseFallback("Significant"), "significant");
+    assert.equal(C.getDictLowercaseFallback("US"), null);
+    assert.equal(C.getDictLowercaseFallback("API"), null);
+
+    // 2. v1 单体 translation_cache 透明迁移至 v2 分片桶 + 跨重启完整读回
+    const legacyKey = `bing\u0000S\u0000auto\u0000zh-Hans\u00000||1\u0000Legacy cached text.`;
+    const ctxMig = createMockCtx({
+      storage: {
+        translation_cache: [[legacyKey, { text: "旧版迁移译文", dict: null, detectedFrom: "en" }]],
+      },
+    });
+    const cacheMig = C.createTranslationCache({
+      ctx: ctxMig,
+      resolveTier: (id) => (id === "chatgpt" ? 2 : 0),
+      normalizeLangCode: L.normalizeLangCode,
+      guessLanguage: L.guessLanguage,
+    });
+    await cacheMig.load({ maxSize: 100, ttlDays: 90 });
+    assert.equal(cacheMig.size, 1);
+    assert.ok(ctxMig.storageStore.has(C.CACHE_META_STORAGE_KEY), "应已写入 cache_v2_meta");
+    // auto -> 显式 en 双向桥接命中
+    const hitByExplicit = cacheMig.get({
+      service: "bing",
+      isDict: false,
+      from: "en",
+      to: "zh-Hans",
+      fp: "0||1",
+      raw: "  Legacy   cached text.\r\n",
+    });
+    assert.equal(hitByExplicit?.text, "旧版迁移译文");
+    assert.equal(hitByExplicit?.hitCount, 1);
+    await cacheMig.persistNow();
+    cacheMig.dispose();
+
+    // 跨重启加载同一个 storageStore，验证条目与 hitCount/stats 完整保留
+    const cacheReload = C.createTranslationCache({
+      ctx: ctxMig,
+      resolveTier: (id) => (id === "chatgpt" ? 2 : 0),
+      normalizeLangCode: L.normalizeLangCode,
+      guessLanguage: L.guessLanguage,
+    });
+    await cacheReload.load({ maxSize: 100, ttlDays: 90 });
+    assert.equal(cacheReload.size, 1);
+    assert.equal(cacheReload.getStats().totalHits, 1);
+    cacheReload.dispose();
+
+    // 3. 滑动 TTL 与成本/频次加权淘汰（付费引擎 + 高频条目优先于冷门免费条目留存）
+    const ctxEvict = createMockCtx();
+    const cacheEvict = C.createTranslationCache({
+      ctx: ctxEvict,
+      resolveTier: (id) => (id === "chatgpt" || id === "deeplpro" ? 2 : 0),
+      normalizeLangCode: L.normalizeLangCode,
+      guessLanguage: L.guessLanguage,
+    });
+    const t0 = Date.UTC(2026, 0, 1);
+    cacheEvict.configure({ maxSize: 2, ttlDays: 30 });
+    // 存入一条付费 LLM 结果（t0），再存入一条免费结果（t0 + 1天），再存入第三条（t0 + 2天）触发淘汰
+    cacheEvict.set({ service: "chatgpt", isDict: false, from: "en", to: "zh-Hans", fp: "p", raw: "Paid sentence", text: "付费译文", now: t0 });
+    cacheEvict.set({ service: "bing", isDict: false, from: "en", to: "zh-Hans", fp: "p", raw: "Cold free sentence", text: "冷门免费", now: t0 + 86400_000 });
+    cacheEvict.set({ service: "bing", isDict: false, from: "en", to: "zh-Hans", fp: "p", raw: "Fresh free sentence", text: "最新免费", now: t0 + 2 * 86400_000 });
+    assert.equal(cacheEvict.size, 2);
+    // 付费条目因为 +45 天成本权重被保留，冷门免费条目被淘汰！
+    assert.ok(cacheEvict.get({ service: "chatgpt", from: "en", to: "zh-Hans", fp: "p", raw: "Paid sentence", now: t0 + 20 * 86400_000 }));
+    assert.equal(cacheEvict.get({ service: "bing", from: "en", to: "zh-Hans", fp: "p", raw: "Cold free sentence", now: t0 + 20 * 86400_000 }), null);
+    // 滑动续期：上面在 t0+20d 访问过 Paid sentence，所以 t0+40d 时仍未过期（距上次访问仅 20 天 < 30 天），而 Fresh free sentence（距上次访问 38 天 > 30 天）已过期！
+    assert.ok(cacheEvict.get({ service: "chatgpt", from: "en", to: "zh-Hans", fp: "p", raw: "Paid sentence", now: t0 + 40 * 86400_000 }));
+    assert.equal(cacheEvict.get({ service: "bing", from: "en", to: "zh-Hans", fp: "p", raw: "Fresh free sentence", now: t0 + 40 * 86400_000 }), null);
+
+    // 导出 / 导入合并往返
+    const exported = cacheEvict.exportJson(t0 + 40 * 86400_000);
+    const ctxImp = createMockCtx();
+    const cacheImp = C.createTranslationCache({ ctx: ctxImp, resolveTier: (id) => (id === "chatgpt" ? 2 : 0) });
+    cacheImp.configure({ maxSize: 100, ttlDays: 0 });
+    const impRes = await cacheImp.importJson(exported, t0 + 40 * 86400_000);
+    assert.equal(impRes.imported, 1);
+    assert.equal(cacheImp.get({ service: "chatgpt", from: "en", to: "zh-Hans", fp: "p", raw: "Paid sentence", now: t0 + 500 * 86400_000 })?.text, "付费译文");
+    cacheEvict.dispose();
+    cacheImp.dispose();
+
+    // 4. 运行时端到端：批量按句局部命中、手动 noCache 刷新缓存、testService 不污染缓存、并发在途去重、文档翻译 cacheHits
+    let callCounter = 0;
+    const ctxRt = createMockCtx({ settings: { translateService: "bing", dictService: "youdaodict", enableDict: true } });
+    const httpRt = createMockHttp((rec) => {
+      callCounter++;
+      if (rec.url.includes("edge.microsoft.com")) {
+        const items = JSON.parse(rec.body);
+        return items.map((s) => ({
+          detectedLanguage: { language: "en" },
+          translations: [{ text: `v${callCounter}:${s}` }],
+        }));
+      }
+      if (rec.url.includes("dict.youdao.com")) {
+        const w = new URL(rec.url).searchParams.get("q");
+        return {
+          ec: { word: { "return-phrase": w, trs: [{ pos: "adj.", tran: "显著的" }] } },
+        };
+      }
+      throw new Error(`Unexpected URL ${rec.url}`);
+    });
+    const rt = R.createRuntime({ ctx: ctxRt, http: httpRt, services: SVC });
+    try {
+      await rt.readSettings();
+
+      // 4a. 批量翻译按句写入缓存 -> 全命中 0 请求 -> 局部命中只发缺失句！
+      const b1 = await rt.translate({ text: "Alpha. Beta.", texts: ["Alpha.", "Beta."], service: "bing", to: "zh-Hans" });
+      assert.equal(b1.fromCache, false);
+      assert.equal(httpRt.calls.length, 1);
+
+      const b2 = await rt.translate({ text: "Alpha. Beta.", texts: ["Alpha.", "Beta."], service: "bing", to: "zh-Hans" });
+      assert.equal(b2.fromCache, true);
+      assert.equal(b2.cacheHits, 2);
+      assert.equal(httpRt.calls.length, 1, "批量全命中应零请求");
+
+      const b3 = await rt.translate({ text: "Alpha. Gamma.", texts: ["Alpha.", "Gamma."], service: "bing", to: "zh-Hans" });
+      assert.equal(b3.fromCache, false);
+      assert.equal(b3.cacheHits, 1);
+      assert.equal(httpRt.calls.length, 2);
+      assert.deepEqual(JSON.parse(httpRt.calls[1].body), ["Gamma."], "部分命中时仅发送未命中句给远端 API");
+      assert.equal(b3.texts[0], b1.texts[0]);
+      assert.ok(b3.texts[1].includes("Gamma."));
+
+      // 4b. 词典大小写回退："significant" 缓存后查 "Significant" 命中，查 "US" 不误命中
+      const wd1 = await rt.translate("significant", { from: "en", to: "zh-Hans" });
+      assert.equal(wd1.fromCache, false);
+      const wd2 = await rt.translate("Significant", { from: "en", to: "zh-Hans" });
+      assert.equal(wd2.fromCache, true);
+      assert.equal(wd2.text, wd1.text);
+
+      // 4c. noCache:true 跳过读取但将新译文回写刷新缓存；testService 不污染缓存
+      const prevCalls = httpRt.calls.length;
+      const fresh = await rt.translate("Alpha.", { service: "bing", to: "zh-Hans", noCache: true });
+      assert.equal(fresh.fromCache, false);
+      assert.equal(httpRt.calls.length, prevCalls + 1);
+      const afterRefresh = await rt.translate("Alpha.", { service: "bing", to: "zh-Hans" });
+      assert.equal(afterRefresh.fromCache, true);
+      assert.equal(afterRefresh.text, fresh.text, "手动重试后缓存应刷新为最新译文");
+
+      const sizeBeforeProbe = rt.getCacheStats().size;
+      const probe = await rt.testService("bing");
+      assert.equal(probe.ok, true);
+      assert.equal(rt.getCacheStats().size, sizeBeforeProbe, "testService 连通性探测不应污染用户长效缓存");
+
+      // 4d. 并发在途去重：同时发起两条相同翻译仅发 1 次网络请求，且取消其一不影响另一调用方
+      let delayedCalls = 0;
+      const httpSlow = {
+        request: async () => {
+          delayedCalls++;
+          await new Promise((r) => setTimeout(r, 25));
+          return {
+            status: 200,
+            ok: true,
+            body: JSON.stringify([{ detectedLanguage: { language: "en" }, translations: [{ text: "合并译文" }] }]),
+            headers: {},
+          };
+        },
+        requestJson: async () => {
+          delayedCalls++;
+          await new Promise((r) => setTimeout(r, 25));
+          return {
+            status: 200,
+            ok: true,
+            data: [{ detectedLanguage: { language: "en" }, translations: [{ text: "合并译文" }] }],
+            body: "",
+            headers: {},
+          };
+        },
+      };
+      const rtCoal = R.createRuntime({ ctx: createMockCtx(), http: httpSlow, services: SVC });
+      try {
+        await rtCoal.readSettings();
+        const ac1 = new AbortController();
+        const p1 = rtCoal.translate("Concurrent identical sentence.", { service: "bing", to: "zh-Hans", signal: ac1.signal });
+        const p2 = rtCoal.translate("Concurrent identical sentence.", { service: "bing", to: "zh-Hans" });
+        ac1.abort();
+        await assert.rejects(() => p1, { name: "AbortError" });
+        const res2 = await p2;
+        assert.equal(res2.text, "合并译文");
+        assert.equal(delayedCalls, 1, "并发相同请求应合并为 1 次网络请求，且单调用方取消不误伤另一调用方");
+      } finally {
+        rtCoal.dispose();
+      }
+
+      // 4e. translateDocument 统计 cacheHits（二次翻译相同文档 100% 命中缓存）
+      const docSample = "# Title\n\nAlpha.\n\nBeta.";
+      const docRun = await rt.translateDocument({ content: docSample, service: "bing", to: "zh-Hans", mode: "pure" });
+      assert.ok(docRun.cacheHits >= 2, `Expected >=2 cached blocks, got ${docRun.cacheHits}`);
     } finally {
       rt.dispose();
     }

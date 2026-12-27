@@ -149,6 +149,19 @@ if (typeof window.PointerEvent === "undefined") {
   window.PointerEvent = PointerEventPolyfill;
 }
 
+if (typeof window.WheelEvent === "undefined") {
+  class WheelEventPolyfill extends window.MouseEvent {
+    constructor(type, params = {}) {
+      super(type, params);
+      this.deltaX = params.deltaX ?? 0;
+      this.deltaY = params.deltaY ?? 0;
+      this.deltaZ = params.deltaZ ?? 0;
+      this.deltaMode = params.deltaMode ?? 0;
+    }
+  }
+  window.WheelEvent = WheelEventPolyfill;
+}
+
 // 补齐 getBoundingClientRect：若元素带 inline left/top/width/height，准确返回盒模型以验证拖拽与缩放
 const origGetBoundingClientRect = window.HTMLElement.prototype.getBoundingClientRect;
 window.HTMLElement.prototype.getBoundingClientRect = function patchedRect() {
@@ -1338,7 +1351,7 @@ async function runAllTests() {
     JSON.stringify(distEntries) === JSON.stringify(["icon.png", "icon.svg", "main.js", "manifest.json", "styles.css"]),
     distEntries.join(", ")
   );
-  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.3.0", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.3.0", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
+  check("manifest 品牌为 墨译 InkTrans 且声明 icon.svg 与 2.4.0", distManifest.id === "morz-translate" && distManifest.name === "墨译 InkTrans" && distManifest.nameI18n?.zh === "墨译" && distManifest.icon === "icon.svg" && distManifest.version === "2.4.0", JSON.stringify({ id: distManifest.id, name: distManifest.name, zh: distManifest.nameI18n?.zh, icon: distManifest.icon, version: distManifest.version }));
   check("manifest.sdk === 1", distManifest.sdk === 1, distManifest.sdk);
   check("manifest.styles === 'styles.css'", distManifest.styles === "styles.css", distManifest.styles);
   check("manifest.main === 'main.js'", distManifest.main === "main.js", distManifest.main);
@@ -1401,10 +1414,14 @@ async function runAllTests() {
     check("首次启动正确读回已存 OS 钥匙串密钥", readBack.secret_chatgpt === "sk-preexisting-keyring-token", readBack.secret_chatgpt);
 
     const secretSchemaFields = (H1.schema || []).filter((f) => f.type === "password" && f.secret);
-    check("设置表单已声明全量 secret:true 密钥字段 (>=25)", secretSchemaFields.length >= 25, String(secretSchemaFields.length));
+    check("设置表单已声明全量 secret:true 密钥字段 (=29)", secretSchemaFields.length === 29, String(secretSchemaFields.length));
 
-    const schemaTypes = new Set((H1.schema || []).map((f) => f.type));
-    check("设置表单覆盖主要原生控件类型 (boolean/select/multiselect/password/number/text/textarea/button)", ["boolean", "select", "multiselect", "password", "number", "text", "textarea", "button"].every((t) => schemaTypes.has(t)), [...schemaTypes].join(","));
+    const visibleNativeFields = (H1.schema || []).filter((f) => !f.showIf);
+    check(
+      "Morz 原生插件设置页收敛为极简 4 按钮统一入口（无重复单列表单、29 密钥全通过 showIf 隐身）",
+      visibleNativeFields.length === 4 && visibleNativeFields.every((f) => f.type === "button") && visibleNativeFields[0].key === "openSettingsCenter",
+      visibleNativeFields.map((f) => `${f.key}:${f.type}`).join(",")
+    );
 
     // 停用并清理 H1
     H1.dispose();
@@ -2131,12 +2148,20 @@ async function runAllTests() {
   const kvAfterBulk = H.kv.get(`sdk-settings:${distManifest.id}`) || {};
   check("密钥批量保存写入 OS 钥匙串且不落入 KV JSON", afterBulkSecrets.secret_chatgpt === "sk-bulk-json-key-001" && afterBulkSecrets.secret_deeplfree === "dl-bulk-002:fx" && !("secret_chatgpt" in kvAfterBulk) && !("secret_deeplfree" in kvAfterBulk));
 
-  // 6.10 自定义 GPT 重命名浮卡
-  const renamerSchemaBtn = (H.schema || []).find((f) => f.key === "openCustomGptRenamer");
-  check("设置 Schema 提供 openCustomGptRenamer 动作按钮", typeof renamerSchemaBtn?.action === "function");
-  await renamerSchemaBtn.action();
-  const gptCard = window.document.querySelector(".mzt-dialog-layer .mzt-dialog-card");
-  check("自定义 GPT 重命名浮卡正常打开", Boolean(gptCard && gptCard.textContent.includes("自定义 GPT 1–3")));
+  // 6.10 自定义 GPT 重命名浮卡（通过统一设置中心 Tab 1 入口打开）
+  const nativeLauncherBtn = (H.schema || []).find((f) => f.key === "openSettingsCenter");
+  check("Morz 原生设置页提供 openSettingsCenter 统一入口按钮", typeof nativeLauncherBtn?.action === "function");
+  await nativeLauncherBtn.action();
+  await flushMicrotasks();
+  const launchedSetCard = window.document.body.querySelector(".mzt-settings-card");
+  check("点击 Morz 原生设置入口直接打开墨译统一设置中心（z-index >= 10100）", Boolean(launchedSetCard && Number(launchedSetCard.parentElement?.style?.zIndex) >= 10100));
+  const openRenamerBtn = [...(launchedSetCard?.querySelectorAll("button") || [])].find((b) =>
+    (b.textContent || "").includes("自定义 GPT 1–3")
+  );
+  openRenamerBtn?.click();
+  await flushMicrotasks();
+  const gptCard = window.document.querySelector(".mzt-dialog-card[data-kind='custom-gpt-renamer']");
+  check("自定义 GPT 重命名浮卡正常打开并置顶于设置中心之上", Boolean(gptCard && gptCard.textContent.includes("自定义 GPT 1–3") && Number(gptCard.parentElement?.style?.zIndex) > Number(launchedSetCard?.parentElement?.style?.zIndex)));
   const gptInputs = [...gptCard.querySelectorAll("input.mzt-input")];
   gptInputs[0].value = "DeepSeek R1";
   gptInputs[0].dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -2144,7 +2169,9 @@ async function runAllTests() {
   gptInputs[2].value = "deepseek-chat";
   const saveGptBtn = [...gptCard.querySelectorAll("button")].find((b) => b.classList.contains("mzt-primary") && b.textContent.includes("保存"));
   saveGptBtn.click();
-  await waitFor(() => !window.document.querySelector(".mzt-dialog-card"));
+  await waitFor(() => !window.document.querySelector(".mzt-dialog-card[data-kind='custom-gpt-renamer']"));
+  launchedSetCard?.querySelector(".mzt-dialog-close")?.click();
+  await flushMicrotasks();
   const afterGptCfg = await H.ctx.settings.get();
   check("自定义 GPT 重命名浮卡保存名称/端点/模型至设置", afterGptCfg.customgpt1Name === "DeepSeek R1" && afterGptCfg.customgpt1Endpoint === "https://api.deepseek.com/v1" && afterGptCfg.customgpt1Model === "deepseek-chat", JSON.stringify({ n: afterGptCfg.customgpt1Name, e: afterGptCfg.customgpt1Endpoint, m: afterGptCfg.customgpt1Model }));
 
@@ -2253,16 +2280,122 @@ async function runAllTests() {
       await flushMicrotasks();
       const setCard2 = window.document.body.querySelector(".mzt-settings-card");
       check("v2.3 命令面板 open-settings 打开墨译设置中心", Boolean(setCard2));
+
+      // 统一设置中心验证：Tab 1 完整涵盖高级 LLM/云参数与 LLM 词典，Tab 4 移除「Morz 系统插件设置」并提供长效缓存卡片与导入导出
+      const tabBtns2 = [...(setCard2?.querySelectorAll(".mzt-settings-tab") || [])];
+      const svcSel2 = setCard2?.querySelector("select.mzt-set-input");
+      if (svcSel2) {
+        svcSel2.value = "chatgpt";
+        svcSel2.dispatchEvent(new window.Event("change", { bubbles: true }));
+      }
+      const hasAdvLlmDetails = Boolean(setCard2?.querySelector("details.mzt-set-details"));
+      // 修改未保存草稿后再次触发 open-settings：应置顶复用原窗口，不丢失未保存改动！
+      await H.runCommand("open-settings");
+      await flushMicrotasks();
+      const keptDraftAfterReopen = Boolean(
+        window.document.body.querySelector(".mzt-settings-card") === setCard2 &&
+          setCard2?.querySelector(".mzt-settings-dirty-badge")?.hidden === false
+      );
+      check("统一设置中心：支持完整 LLM/云引擎参数且重复打开不丢未保存草稿", hasAdvLlmDetails && keptDraftAfterReopen);
+
+      // 切换到 Tab 4（缓存与高级）：确认彻底移除冗余「Morz 系统插件设置」按钮，并展示长效缓存统计卡片与导入导出浮卡
+      tabBtns2[3]?.click();
+      await flushMicrotasks();
+      const hasNativeSettingsBtn = [...(setCard2?.querySelectorAll("button") || [])].some((b) =>
+        (b.textContent || "").includes("Morz 系统插件设置") || (b.textContent || "").includes("Morz Native Settings")
+      );
+      const cacheStatsCard = setCard2?.querySelector(".mzt-cache-stats-card");
+      const cacheTransferBtn = [...(setCard2?.querySelectorAll("button") || [])].find((b) =>
+        (b.textContent || "").includes("导入 / 导出缓存")
+      );
+      cacheTransferBtn?.click();
+      await flushMicrotasks();
+      const transferCard = window.document.body.querySelector(".mzt-cache-transfer-card");
+      const transferJsonOk = Boolean(transferCard && transferCard.querySelector("textarea")?.value.includes('"inktrans-cache"'));
+      transferCard?.querySelector(".mzt-dialog-close")?.click();
+      check(
+        "统一设置中心 Tab 4：彻底剔除被遮挡的「Morz 系统插件设置」按钮，提供长效缓存总览卡与 JSON 导入导出浮卡",
+        !hasNativeSettingsBtn && Boolean(cacheStatsCard) && transferJsonOk,
+        JSON.stringify({ hasNativeSettingsBtn, hasCard: Boolean(cacheStatsCard), transferJsonOk })
+      );
+
+      // 放弃上面测试的脏改动并关闭设置中心
+      setCard2?.querySelector(".mzt-dialog-close")?.click();
+      await flushMicrotasks();
+      const discardConfirm = window.document.body.querySelector(".mzt-confirm-card");
+      const discardBtn = discardConfirm?.querySelector(".mzt-btn.mzt-danger");
+      discardBtn?.click();
+      await waitFor(() => !window.document.body.querySelector(".mzt-settings-card"));
+
+      // 再次打开干净设置中心以验证子浮卡（赞助卡）置顶层级
+      await H.runCommand("open-settings");
+      await flushMicrotasks();
+      const setCard3 = window.document.body.querySelector(".mzt-settings-card");
       // 在设置中心开启态打开支持卡片：支持卡片必须严格叠在设置中心上方！
       await H.runCommand("open-support");
       await flushMicrotasks();
       const supOverSet = window.document.body.querySelector(".mzt-support-card");
       check(
         "v2.3 层级验证：设置中心开启时打开赞助浮卡严格置顶（不被设置遮挡）",
-        Boolean(supOverSet && Number(supOverSet.parentElement?.style?.zIndex) > Number(setCard2?.parentElement?.style?.zIndex))
+        Boolean(supOverSet && Number(supOverSet.parentElement?.style?.zIndex) > Number(setCard3?.parentElement?.style?.zIndex))
       );
       supOverSet?.querySelector(".mzt-dialog-close")?.click();
-      setCard2?.querySelector(".mzt-dialog-close")?.click();
+      setCard3?.querySelector(".mzt-dialog-close")?.click();
+
+      // Ctrl + 滚轮调节弹窗字号（向上放大、向下缩小、边界夹紧 10–28px、防抖持久化、普通滚轮不误触）
+      await H.ctx.settings.set({ fontSize: 13 });
+      await flushMicrotasks();
+      H.setDoc("Ctrl wheel zoom font size verification sentence.");
+      H.setSel(0, 48);
+      await H.runCommand("translate-selection");
+      await waitFor(() => !popupEl.classList.contains("is-hidden") && (popupEl.querySelector(".mzt-result")?.textContent || "").includes("Ctrl wheel zoom"));
+
+      // 普通滚轮（不按 Ctrl）不修改字号且不拦截默认滚动
+      const plainWheel = new window.WheelEvent("wheel", { deltaY: -120, ctrlKey: false, bubbles: true, cancelable: true });
+      popupEl.dispatchEvent(plainWheel);
+      const fsAfterPlain = popupEl.querySelector(".mzt-result")?.style.fontSize;
+      check("弹窗普通滚轮（未按 Ctrl）不改变字号且不拦截页面滚动", !plainWheel.defaultPrevented && fsAfterPlain === "13px", `prevented=${plainWheel.defaultPrevented}, fs=${fsAfterPlain}`);
+
+      // Ctrl + 滚轮向上 2 次：13 -> 15px，实时更新 DOM 并显示 .mzt-font-hud
+      const zoomUp1 = new window.WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true });
+      const zoomUp2 = new window.WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true });
+      popupEl.dispatchEvent(zoomUp1);
+      popupEl.dispatchEvent(zoomUp2);
+      const fsAfterUp = popupEl.querySelector(".mzt-result")?.style.fontSize;
+      const hudTextUp = popupEl.querySelector(".mzt-font-hud")?.textContent || "";
+      const hudVisible = popupEl.querySelector(".mzt-font-hud")?.hidden === false;
+      check(
+        "弹窗 Ctrl+滚轮向上放大字号（13→15px），拦截整页缩放并显示瞬时字号提示",
+        zoomUp1.defaultPrevented && zoomUp2.defaultPrevented && fsAfterUp === "15px" && hudVisible && hudTextUp.includes("15px"),
+        JSON.stringify({ prevented: zoomUp1.defaultPrevented, fsAfterUp, hudVisible, hudTextUp })
+      );
+
+      // 等待防抖落盘至设置
+      await waitFor(() => H.kv.get(`sdk-settings:${distManifest.id}`)?.fontSize === 15, { timeoutMs: 1200 });
+      check("弹窗 Ctrl+滚轮缩放后的字号自动防抖持久化至设置 (fontSize=15)", (await H.ctx.settings.get()).fontSize === 15);
+
+      // Ctrl + 滚轮向下：15 -> 14px，并验证最小/最大边界夹紧 [10, 28]
+      popupEl.dispatchEvent(new window.WheelEvent("wheel", { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true }));
+      const fsAfterDown = popupEl.querySelector(".mzt-result")?.style.fontSize;
+      for (let i = 0; i < 20; i++) {
+        popupEl.dispatchEvent(new window.WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }));
+      }
+      const fsAtMax = popupEl.querySelector(".mzt-result")?.style.fontSize;
+      const hudAtMax = popupEl.querySelector(".mzt-font-hud")?.textContent || "";
+      for (let i = 0; i < 25; i++) {
+        popupEl.dispatchEvent(new window.WheelEvent("wheel", { deltaY: 120, ctrlKey: true, bubbles: true, cancelable: true }));
+      }
+      const fsAtMin = popupEl.querySelector(".mzt-result")?.style.fontSize;
+      const hudAtMin = popupEl.querySelector(".mzt-font-hud")?.textContent || "";
+      check(
+        "弹窗 Ctrl+滚轮向下缩小及边界夹紧正确（14px、上限 28px、下限 10px）",
+        fsAfterDown === "14px" && fsAtMax === "28px" && hudAtMax.includes("28px") && fsAtMin === "10px" && hudAtMin.includes("10px"),
+        JSON.stringify({ fsAfterDown, fsAtMax, hudAtMax, fsAtMin, hudAtMin })
+      );
+
+      // 关闭弹窗并恢复默认字号 13px
+      await H.ctx.settings.set({ fontSize: 13 });
+      await flushMicrotasks();
 
       // v2.3 内置用户帮助浮卡（Issue 4）
       await H.runCommand("open-help");

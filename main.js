@@ -1,4 +1,4 @@
-/* InkTrans (墨译) v2.3.0 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
+/* InkTrans (墨译) v2.4.0 — Generated from src/index.js (esbuild CJS, no eval/Node builtins) */
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
 var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -4519,7 +4519,8 @@ var DICT = {
     "独立对比窗口默认并发服务",
     "Default services for standalone comparison view"
   ],
-  "set.cacheSize": ["持久缓存最大条数", "Persistent cache size"],
+  "set.cacheSize": ["长效缓存容量（条）", "Long-term cache capacity"],
+  "set.cacheTtlDays": ["缓存保留时长（天）", "Cache retention (days)"],
   "set.historySize": ["翻译历史最大条数", "Translation history limit"],
   "set.hotkeyTranslate": ["快捷键：翻译当前选区", "Hotkey: Translate selection"],
   "set.hotkeyHelp": [
@@ -4532,6 +4533,12 @@ var DICT = {
     "Hotkey: Open InkTrans multi-engine comparison"
   ],
   "set.clearCacheAndHistory": ["缓存与历史维护", "Cache & history maintenance"],
+  "set.openSettingsCenter": ["墨译 · 统一设置中心", "InkTrans Settings Center"],
+  "btn.openSettingsCenter": ["打开墨译设置中心 ⚙️", "Open InkTrans Settings ⚙️"],
+  "set.openSettingsCenterHelp": [
+    "全部配置（48 引擎与密钥、防打扰划词触发、长效缓存管理、外观字号与快捷键）均已整合至墨译分标签设置中心，支持「应用」不关窗与未保存改动提醒。",
+    "All settings (48 engines & keys, selection triggers, long-term cache, UI & shortcuts) are unified in InkTrans's tabbed Settings Center with Apply-without-closing and unsaved-changes protection."
+  ],
   "set.supportAuthor": ["支持墨译 (InkTrans)", "Support InkTrans"],
   "set.supportAuthorHelp": [
     "墨译完全免费开源、纯本地运行且无广告，欢迎请作者喝杯咖啡或给项目点个 Star。",
@@ -5544,25 +5551,1816 @@ function createHttpClient(ctx, opts = {}) {
   };
 }
 
+// src/core/cache.js
+var cache_exports = {};
+__export(cache_exports, {
+  CACHE_BUCKET_COUNT: () => CACHE_BUCKET_COUNT,
+  CACHE_BUCKET_PREFIX: () => CACHE_BUCKET_PREFIX,
+  CACHE_META_STORAGE_KEY: () => CACHE_META_STORAGE_KEY,
+  CACHE_SCHEMA_VERSION: () => CACHE_SCHEMA_VERSION,
+  LEGACY_CACHE_STORAGE_KEY: () => LEGACY_CACHE_STORAGE_KEY,
+  buildCacheKey: () => buildCacheKey,
+  createTranslationCache: () => createTranslationCache,
+  getDictLowercaseFallback: () => getDictLowercaseFallback,
+  normalizeCacheText: () => normalizeCacheText
+});
+var LEGACY_CACHE_STORAGE_KEY = "translation_cache";
+var CACHE_META_STORAGE_KEY = "cache_v2_meta";
+var CACHE_BUCKET_PREFIX = "cache_v2_b";
+var CACHE_BUCKET_COUNT = 16;
+var CACHE_SCHEMA_VERSION = 2;
+var DEFAULT_MAX_SIZE = 2e3;
+var DEFAULT_TTL_DAYS = 90;
+var DAY_MS = 864e5;
+var MAX_SINGLE_ENTRY_CHARS = 65536;
+var PERSIST_DEBOUNCE_MS = 550;
+function fnv1aHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+function getBucketIndex(key) {
+  return fnv1aHash(String(key || "")) % CACHE_BUCKET_COUNT;
+}
+function getBucketStorageKey(index) {
+  return `${CACHE_BUCKET_PREFIX}${String(index).padStart(2, "0")}`;
+}
+function normalizeCacheText(raw) {
+  let s = String(raw ?? "");
+  if (!s) return "";
+  try {
+    s = s.normalize("NFC");
+  } catch {
+  }
+  s = s.replace(/\r\n?/g, "\n").trim();
+  if (s.includes("\n")) {
+    s = s.split("\n").map((line) => line.replace(/[ \t]+$/g, "")).join("\n");
+  } else if (!s.includes("`")) {
+    s = s.replace(/[ \t]{2,}/g, " ");
+  }
+  return s;
+}
+function getDictLowercaseFallback(word) {
+  const s = String(word ?? "").trim();
+  if (s.length < 2) return null;
+  if (/^[A-Z][a-z]+(?:-[a-z]+)*$/.test(s)) {
+    return s.toLowerCase();
+  }
+  return null;
+}
+function buildCacheKey({ service, isDict, from, to, fp, normRaw }) {
+  return `${service}\0${isDict ? "D" : "S"}\0${from}\0${to}\0${fp}\0${normRaw}`;
+}
+function buildAliasKey({ service, isDict, detectedFrom, to, fp, normRaw }) {
+  return `${service}\0${isDict ? "D" : "S"}\0${detectedFrom}\0${to}\0${fp}\0${normRaw}`;
+}
+function parseLegacyKey(key) {
+  const parts = String(key || "").split("\0");
+  if (parts.length < 6) return null;
+  const service = parts[0];
+  const isDict = parts[1] === "D";
+  const from = parts[2];
+  const to = parts[3];
+  const fp = parts[4];
+  const raw = parts.slice(5).join("\0");
+  if (!service || !to || !raw) return null;
+  return { service, isDict, from, to, fp, raw };
+}
+function normalizeLangForCompare(code, normalizeLangCode2) {
+  const s = String(code || "").trim();
+  if (!s) return "";
+  if (s.toLowerCase() === "auto") return "auto";
+  if (typeof normalizeLangCode2 === "function") {
+    try {
+      return String(normalizeLangCode2(s) || s).toLowerCase();
+    } catch {
+      return s.toLowerCase();
+    }
+  }
+  return s.toLowerCase();
+}
+function sameSourceLang(a, b, normalizeLangCode2) {
+  const na = normalizeLangForCompare(a, normalizeLangCode2);
+  const nb = normalizeLangForCompare(b, normalizeLangCode2);
+  if (!na || !nb || na === "auto" || nb === "auto") return false;
+  if (na === nb) return true;
+  const pa = na.split("-")[0];
+  const pb = nb.split("-")[0];
+  return Boolean(pa && pb && pa === pb && (na === pa || nb === pb));
+}
+function estimateEntryBytes(entry) {
+  if (!entry) return 0;
+  let bytes = (entry.k ? entry.k.length : 0) * 2 + (entry.text ? entry.text.length : 0) * 2 + 120;
+  if (entry.dict) {
+    try {
+      bytes += JSON.stringify(entry.dict).length * 2;
+    } catch {
+      bytes += 512;
+    }
+  }
+  return bytes;
+}
+function createDefaultStats(now = 0) {
+  return {
+    totalHits: 0,
+    totalSavedChars: 0,
+    paidHits: 0,
+    paidSavedChars: 0,
+    lastUpdatedAt: now
+  };
+}
+function normalizeStats(raw) {
+  const base = createDefaultStats(0);
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    totalHits: Math.max(0, Math.floor(Number(raw.totalHits) || 0)),
+    totalSavedChars: Math.max(0, Math.floor(Number(raw.totalSavedChars) || 0)),
+    paidHits: Math.max(0, Math.floor(Number(raw.paidHits) || 0)),
+    paidSavedChars: Math.max(0, Math.floor(Number(raw.paidSavedChars) || 0)),
+    lastUpdatedAt: Math.max(0, Number(raw.lastUpdatedAt) || 0)
+  };
+}
+function computeRetentionScore(entry) {
+  const lastAccess = Number(entry.lastAccessAt) || Number(entry.createdAt) || 0;
+  const hits = Math.max(0, Number(entry.hitCount) || 0);
+  const freqBonus = Math.min(180, Math.log2(1 + hits) * 21) * DAY_MS;
+  const tier = Number(entry.tier) || 0;
+  const costBonus = tier >= 2 ? 45 * DAY_MS : tier === 1 ? 15 * DAY_MS : 0;
+  const dictBonus = entry.isDict ? 14 * DAY_MS : 0;
+  return lastAccess + freqBonus + costBonus + dictBonus;
+}
+function sanitizeImportedEntry(raw, now, resolveTier) {
+  if (!raw || typeof raw !== "object") return null;
+  const service = String(raw.service || "").trim();
+  const isDict = Boolean(raw.isDict);
+  const from = String(raw.from || "auto").trim() || "auto";
+  const to = String(raw.to || "").trim();
+  const fp = String(raw.fp ?? (isDict && service !== "llmdict" ? "dict" : ""));
+  const normRaw = normalizeCacheText(raw.normRaw ?? raw.raw ?? "");
+  const text = String(raw.text ?? "");
+  const dict = raw.dict && typeof raw.dict === "object" ? raw.dict : null;
+  if (!service || !to || !normRaw || !text && !dict) return null;
+  if (normRaw.length + text.length > MAX_SINGLE_ENTRY_CHARS) return null;
+  const k = buildCacheKey({ service, isDict, from, to, fp, normRaw });
+  const createdAt = Number.isFinite(Number(raw.createdAt)) && Number(raw.createdAt) > 0 ? Number(raw.createdAt) : now;
+  const lastAccessAt = Number.isFinite(Number(raw.lastAccessAt)) && Number(raw.lastAccessAt) > 0 ? Number(raw.lastAccessAt) : createdAt;
+  const hitCount = Math.max(0, Math.floor(Number(raw.hitCount) || 0));
+  const tier = typeof raw.tier === "number" && raw.tier >= 0 && raw.tier <= 2 ? raw.tier : typeof resolveTier === "function" ? resolveTier(service) : 0;
+  return {
+    k,
+    text,
+    dict,
+    detectedFrom: raw.detectedFrom ? String(raw.detectedFrom) : null,
+    service,
+    isDict,
+    from,
+    to,
+    fp,
+    normRaw,
+    tier,
+    chars: Math.max(1, Math.floor(Number(raw.chars) || normRaw.length)),
+    createdAt,
+    lastAccessAt,
+    hitCount
+  };
+}
+function createTranslationCache({
+  ctx,
+  resolveTier = () => 0,
+  normalizeLangCode: normalizeLangCode2,
+  guessLanguage: guessLanguage2,
+  scheduleTimer,
+  cancelTimer
+} = {}) {
+  const entries = /* @__PURE__ */ new Map();
+  const bucketKeys = Array.from({ length: CACHE_BUCKET_COUNT }, () => /* @__PURE__ */ new Set());
+  const detectedIndex = /* @__PURE__ */ new Map();
+  const dirtyBuckets = /* @__PURE__ */ new Set();
+  let metaDirty = false;
+  let loaded = false;
+  let disposed = false;
+  let persistTimer = null;
+  let stats = createDefaultStats(0);
+  let maxSize = DEFAULT_MAX_SIZE;
+  let ttlDays = DEFAULT_TTL_DAYS;
+  const setTimer = typeof scheduleTimer === "function" ? scheduleTimer : (fn, ms) => setTimeout(fn, ms);
+  const clrTimer = typeof cancelTimer === "function" ? cancelTimer : (id) => clearTimeout(id);
+  const isExpired = (entry, now = Date.now()) => {
+    if (!entry) return true;
+    if (!ttlDays || ttlDays <= 0) return false;
+    const refTs = Number(entry.lastAccessAt) || Number(entry.createdAt) || 0;
+    if (refTs <= 0) return false;
+    return now - refTs > ttlDays * DAY_MS;
+  };
+  const indexEntry = (entry) => {
+    const bIdx = getBucketIndex(entry.k);
+    entries.set(entry.k, entry);
+    bucketKeys[bIdx].add(entry.k);
+    if (entry.from === "auto" && entry.detectedFrom) {
+      const normDet = normalizeLangForCompare(entry.detectedFrom, normalizeLangCode2);
+      if (normDet && normDet !== "auto") {
+        const ak = buildAliasKey({
+          service: entry.service,
+          isDict: entry.isDict,
+          detectedFrom: normDet,
+          to: entry.to,
+          fp: entry.fp,
+          normRaw: entry.normRaw
+        });
+        detectedIndex.set(ak, entry.k);
+      }
+    }
+  };
+  const unindexEntry = (key, markDirty = true) => {
+    const prev = entries.get(key);
+    if (!prev) return false;
+    entries.delete(key);
+    const bIdx = getBucketIndex(key);
+    bucketKeys[bIdx].delete(key);
+    if (prev.from === "auto" && prev.detectedFrom) {
+      const normDet = normalizeLangForCompare(prev.detectedFrom, normalizeLangCode2);
+      if (normDet && normDet !== "auto") {
+        const ak = buildAliasKey({
+          service: prev.service,
+          isDict: prev.isDict,
+          detectedFrom: normDet,
+          to: prev.to,
+          fp: prev.fp,
+          normRaw: prev.normRaw
+        });
+        if (detectedIndex.get(ak) === key) {
+          detectedIndex.delete(ak);
+        }
+      }
+    }
+    if (markDirty) {
+      dirtyBuckets.add(bIdx);
+      metaDirty = true;
+    }
+    return true;
+  };
+  const persistNow = async () => {
+    if (persistTimer != null) {
+      clrTimer(persistTimer);
+      persistTimer = null;
+    }
+    if (!ctx?.storage?.set) {
+      dirtyBuckets.clear();
+      metaDirty = false;
+      return;
+    }
+    const bucketsToFlush = [...dirtyBuckets];
+    const shouldWriteMeta = metaDirty || bucketsToFlush.length > 0;
+    dirtyBuckets.clear();
+    metaDirty = false;
+    const ops = [];
+    for (const bIdx of bucketsToFlush) {
+      const list = [];
+      for (const k of bucketKeys[bIdx]) {
+        const e = entries.get(k);
+        if (e) list.push(e);
+      }
+      const storageKey = getBucketStorageKey(bIdx);
+      if (list.length === 0 && typeof ctx.storage.remove === "function") {
+        ops.push(Promise.resolve(ctx.storage.remove(storageKey)).catch(() => {
+        }));
+      } else {
+        ops.push(Promise.resolve(ctx.storage.set(storageKey, list)).catch(() => {
+        }));
+      }
+    }
+    if (shouldWriteMeta) {
+      const activeBuckets = [];
+      for (let i = 0; i < CACHE_BUCKET_COUNT; i++) {
+        if (bucketKeys[i].size > 0) activeBuckets.push(i);
+      }
+      const meta = {
+        version: CACHE_SCHEMA_VERSION,
+        bucketCount: CACHE_BUCKET_COUNT,
+        activeBuckets,
+        entryCount: entries.size,
+        stats,
+        updatedAt: Date.now()
+      };
+      ops.push(Promise.resolve(ctx.storage.set(CACHE_META_STORAGE_KEY, meta)).catch(() => {
+      }));
+    }
+    if (ops.length > 0) {
+      await Promise.all(ops);
+    }
+  };
+  const schedulePersist = () => {
+    if (disposed || !ctx?.storage?.set) return;
+    if (persistTimer != null) {
+      clrTimer(persistTimer);
+    }
+    persistTimer = setTimer(() => {
+      persistTimer = null;
+      void persistNow();
+    }, PERSIST_DEBOUNCE_MS);
+  };
+  const pruneExpired = (now = Date.now()) => {
+    let removed = 0;
+    if (ttlDays > 0) {
+      for (const [k, entry] of [...entries.entries()]) {
+        if (isExpired(entry, now)) {
+          unindexEntry(k, true);
+          removed++;
+        }
+      }
+    }
+    return removed;
+  };
+  const prune = ({ maxSize: nextMax, ttlDays: nextTtl, now = Date.now() } = {}) => {
+    if (nextMax !== void 0) {
+      maxSize = Math.max(0, Math.floor(Number(nextMax) || 0));
+    }
+    if (nextTtl !== void 0) {
+      ttlDays = Math.max(0, Math.floor(Number(nextTtl) || 0));
+    }
+    let removed = pruneExpired(now);
+    if (maxSize <= 0) {
+      if (entries.size > 0) {
+        removed += entries.size;
+        for (const k of [...entries.keys()]) {
+          unindexEntry(k, true);
+        }
+      }
+      if (removed > 0) schedulePersist();
+      return removed;
+    }
+    if (entries.size > maxSize) {
+      const overflow = entries.size - maxSize;
+      const scored = [];
+      for (const entry of entries.values()) {
+        scored.push({ key: entry.k, score: computeRetentionScore(entry) });
+      }
+      scored.sort((a, b) => a.score - b.score);
+      for (let i = 0; i < overflow && i < scored.length; i++) {
+        if (unindexEntry(scored[i].key, true)) {
+          removed++;
+        }
+      }
+    }
+    if (removed > 0) {
+      schedulePersist();
+    }
+    return removed;
+  };
+  const configure = ({ maxSize: nextMax, ttlDays: nextTtl } = {}) => {
+    const prevMax = maxSize;
+    const prevTtl = ttlDays;
+    if (nextMax !== void 0) maxSize = Math.max(0, Math.floor(Number(nextMax) || 0));
+    if (nextTtl !== void 0) ttlDays = Math.max(0, Math.floor(Number(nextTtl) || 0));
+    if (maxSize < prevMax || ttlDays > 0 && (prevTtl === 0 || ttlDays < prevTtl)) {
+      prune({ maxSize, ttlDays });
+    }
+  };
+  const load = async ({ maxSize: initMax, ttlDays: initTtl, now = Date.now() } = {}) => {
+    if (initMax !== void 0) maxSize = Math.max(0, Math.floor(Number(initMax) || 0));
+    if (initTtl !== void 0) ttlDays = Math.max(0, Math.floor(Number(initTtl) || 0));
+    if (loaded || !ctx?.storage?.get) {
+      loaded = true;
+      return;
+    }
+    loaded = true;
+    try {
+      const meta = await ctx.storage.get(CACHE_META_STORAGE_KEY);
+      if (meta && typeof meta === "object" && meta.version === CACHE_SCHEMA_VERSION) {
+        stats = normalizeStats(meta.stats);
+        const indices = Array.isArray(meta.activeBuckets) ? meta.activeBuckets.filter((i) => Number.isInteger(i) && i >= 0 && i < CACHE_BUCKET_COUNT) : Array.from({ length: CACHE_BUCKET_COUNT }, (_, i) => i);
+        const bucketResults = await Promise.all(
+          indices.map((i) => Promise.resolve(ctx.storage.get(getBucketStorageKey(i))).catch(() => null))
+        );
+        for (const list of bucketResults) {
+          if (!Array.isArray(list)) continue;
+          for (const rawItem of list) {
+            const clean = sanitizeImportedEntry(rawItem, now, resolveTier);
+            if (clean && !isExpired(clean, now)) {
+              indexEntry(clean);
+            }
+          }
+        }
+        prune({ maxSize, ttlDays, now });
+        return;
+      }
+      const legacy = await ctx.storage.get(LEGACY_CACHE_STORAGE_KEY);
+      if (Array.isArray(legacy) && legacy.length > 0) {
+        let migratedCount = 0;
+        for (const pair of legacy) {
+          if (!Array.isArray(pair) || typeof pair[0] !== "string" || !pair[1] || typeof pair[1] !== "object") {
+            continue;
+          }
+          const parsedKey = parseLegacyKey(pair[0]);
+          if (!parsedKey) continue;
+          const val = pair[1];
+          const clean = sanitizeImportedEntry(
+            {
+              service: parsedKey.service,
+              isDict: parsedKey.isDict,
+              from: parsedKey.from,
+              to: parsedKey.to,
+              fp: parsedKey.fp,
+              raw: parsedKey.raw,
+              text: val.text || "",
+              dict: val.dict || null,
+              detectedFrom: val.detectedFrom || null,
+              createdAt: now,
+              lastAccessAt: now,
+              hitCount: 0
+            },
+            now,
+            resolveTier
+          );
+          if (clean) {
+            indexEntry(clean);
+            dirtyBuckets.add(getBucketIndex(clean.k));
+            migratedCount++;
+          }
+        }
+        if (migratedCount > 0) {
+          metaDirty = true;
+          prune({ maxSize, ttlDays, now });
+          await persistNow();
+          try {
+            if (typeof ctx.storage.remove === "function") {
+              await ctx.storage.remove(LEGACY_CACHE_STORAGE_KEY);
+            } else if (typeof ctx.storage.set === "function") {
+              await ctx.storage.set(LEGACY_CACHE_STORAGE_KEY, []);
+            }
+          } catch {
+          }
+        }
+      }
+    } catch {
+    }
+  };
+  const resolveLookupCandidate = ({ service, isDict, from, to, fp, normRaw, now }) => {
+    if (!normRaw || maxSize <= 0) return null;
+    const tryPrimary = (lookupFrom, lookupRaw) => {
+      const k = buildCacheKey({ service, isDict, from: lookupFrom, to, fp, normRaw: lookupRaw });
+      const hit2 = entries.get(k);
+      if (!hit2) return null;
+      if (isExpired(hit2, now)) {
+        unindexEntry(k, true);
+        schedulePersist();
+        return null;
+      }
+      return hit2;
+    };
+    let hit = tryPrimary(from, normRaw);
+    if (hit) return { entry: hit, matchType: "exact" };
+    const lowerDict = isDict ? getDictLowercaseFallback(normRaw) : null;
+    if (lowerDict && lowerDict !== normRaw) {
+      hit = tryPrimary(from, lowerDict);
+      if (hit) return { entry: hit, matchType: "case_normalized" };
+    }
+    const rawCandidates = lowerDict && lowerDict !== normRaw ? [normRaw, lowerDict] : [normRaw];
+    if (from !== "auto") {
+      const normFrom = normalizeLangForCompare(from, normalizeLangCode2);
+      if (normFrom) {
+        for (const candRaw of rawCandidates) {
+          const ak = buildAliasKey({ service, isDict, detectedFrom: normFrom, to, fp, normRaw: candRaw });
+          const aliasPrimary = detectedIndex.get(ak);
+          if (aliasPrimary) {
+            const aliasHit = entries.get(aliasPrimary);
+            if (aliasHit && !isExpired(aliasHit, now)) {
+              return { entry: aliasHit, matchType: "auto_alias" };
+            }
+          }
+          const autoEntry = tryPrimary("auto", candRaw);
+          if (autoEntry && sameSourceLang(autoEntry.detectedFrom, from, normalizeLangCode2)) {
+            return { entry: autoEntry, matchType: "auto_alias" };
+          }
+        }
+      }
+    } else if (typeof guessLanguage2 === "function") {
+      const guessed = guessLanguage2(normRaw);
+      const normGuessed = normalizeLangForCompare(guessed, normalizeLangCode2);
+      if (normGuessed && normGuessed !== "auto") {
+        const canonicalGuessed = typeof normalizeLangCode2 === "function" ? normalizeLangCode2(guessed) : guessed;
+        for (const candRaw of rawCandidates) {
+          hit = tryPrimary(canonicalGuessed, candRaw);
+          if (hit) return { entry: hit, matchType: "detected_alias" };
+        }
+      }
+    }
+    return null;
+  };
+  const get = ({ service, isDict = false, from = "auto", to, fp = "", raw, now = Date.now() } = {}) => {
+    const normRaw = normalizeCacheText(raw);
+    const found = resolveLookupCandidate({ service, isDict: Boolean(isDict), from, to, fp, normRaw, now });
+    if (!found) return null;
+    const entry = found.entry;
+    entry.lastAccessAt = now;
+    entry.hitCount = (Number(entry.hitCount) || 0) + 1;
+    const savedChars = Math.max(1, Number(entry.chars) || normRaw.length);
+    stats.totalHits += 1;
+    stats.totalSavedChars += savedChars;
+    if (entry.tier >= 2) {
+      stats.paidHits += 1;
+      stats.paidSavedChars += savedChars;
+    }
+    stats.lastUpdatedAt = now;
+    dirtyBuckets.add(getBucketIndex(entry.k));
+    metaDirty = true;
+    schedulePersist();
+    return {
+      text: entry.text || "",
+      dict: entry.dict || null,
+      detectedFrom: entry.detectedFrom || null,
+      hitCount: entry.hitCount,
+      tier: entry.tier,
+      matchType: found.matchType,
+      createdAt: entry.createdAt
+    };
+  };
+  const set = ({
+    service,
+    isDict = false,
+    from = "auto",
+    to,
+    fp = "",
+    raw,
+    text = "",
+    dict = null,
+    detectedFrom = null,
+    now = Date.now()
+  } = {}) => {
+    if (maxSize <= 0) return false;
+    const normRaw = normalizeCacheText(raw);
+    if (!service || !to || !normRaw) return false;
+    const finalText = String(text ?? "");
+    if (!finalText && !dict) return false;
+    if (normRaw.length + finalText.length > MAX_SINGLE_ENTRY_CHARS) return false;
+    const k = buildCacheKey({ service, isDict: Boolean(isDict), from, to, fp, normRaw });
+    const prev = entries.get(k);
+    if (prev) {
+      unindexEntry(k, false);
+    }
+    const tier = typeof resolveTier === "function" ? resolveTier(service) : 0;
+    const entry = {
+      k,
+      text: finalText,
+      dict: dict || null,
+      detectedFrom: detectedFrom || null,
+      service,
+      isDict: Boolean(isDict),
+      from,
+      to,
+      fp,
+      normRaw,
+      tier,
+      chars: Math.max(1, normRaw.length),
+      createdAt: prev?.createdAt || now,
+      lastAccessAt: now,
+      hitCount: prev?.hitCount || 0
+    };
+    indexEntry(entry);
+    dirtyBuckets.add(getBucketIndex(k));
+    metaDirty = true;
+    if (entries.size > maxSize) {
+      prune({ maxSize, ttlDays, now });
+    } else {
+      schedulePersist();
+    }
+    return true;
+  };
+  const clear = async ({ resetStats = false } = {}) => {
+    if (persistTimer != null) {
+      clrTimer(persistTimer);
+      persistTimer = null;
+    }
+    const hadBuckets = [];
+    for (let i = 0; i < CACHE_BUCKET_COUNT; i++) {
+      if (bucketKeys[i].size > 0) hadBuckets.push(i);
+      bucketKeys[i].clear();
+    }
+    entries.clear();
+    detectedIndex.clear();
+    dirtyBuckets.clear();
+    if (resetStats) {
+      stats = createDefaultStats(Date.now());
+    }
+    if (ctx?.storage?.set) {
+      const ops = [];
+      for (let i = 0; i < CACHE_BUCKET_COUNT; i++) {
+        const key = getBucketStorageKey(i);
+        if (typeof ctx.storage.remove === "function") {
+          ops.push(Promise.resolve(ctx.storage.remove(key)).catch(() => {
+          }));
+        } else if (hadBuckets.includes(i)) {
+          ops.push(Promise.resolve(ctx.storage.set(key, [])).catch(() => {
+          }));
+        }
+      }
+      if (typeof ctx.storage.remove === "function") {
+        ops.push(Promise.resolve(ctx.storage.remove(LEGACY_CACHE_STORAGE_KEY)).catch(() => {
+        }));
+      } else {
+        ops.push(Promise.resolve(ctx.storage.set(LEGACY_CACHE_STORAGE_KEY, [])).catch(() => {
+        }));
+      }
+      ops.push(
+        Promise.resolve(
+          ctx.storage.set(CACHE_META_STORAGE_KEY, {
+            version: CACHE_SCHEMA_VERSION,
+            bucketCount: CACHE_BUCKET_COUNT,
+            activeBuckets: [],
+            entryCount: 0,
+            stats,
+            updatedAt: Date.now()
+          })
+        ).catch(() => {
+        })
+      );
+      await Promise.all(ops);
+    }
+    metaDirty = false;
+  };
+  const getStats = (now = Date.now()) => {
+    let dictCount = 0;
+    let sentenceCount = 0;
+    let paidCount = 0;
+    let expiredCount = 0;
+    let estimatedBytes = 0;
+    for (const entry of entries.values()) {
+      if (isExpired(entry, now)) {
+        expiredCount++;
+        continue;
+      }
+      if (entry.isDict) dictCount++;
+      else sentenceCount++;
+      if (entry.tier >= 2) paidCount++;
+      estimatedBytes += estimateEntryBytes(entry);
+    }
+    return {
+      size: dictCount + sentenceCount,
+      rawSize: entries.size,
+      maxSize,
+      ttlDays,
+      dictCount,
+      sentenceCount,
+      paidCount,
+      expiredCount,
+      estimatedBytes,
+      totalHits: stats.totalHits,
+      totalSavedChars: stats.totalSavedChars,
+      paidHits: stats.paidHits,
+      paidSavedChars: stats.paidSavedChars
+    };
+  };
+  const pruneExpiredNow = async (now = Date.now()) => {
+    const removed = pruneExpired(now);
+    if (removed > 0) {
+      await persistNow();
+    }
+    return { removed, remaining: entries.size };
+  };
+  const exportJson = (now = Date.now()) => {
+    const list = [];
+    for (const entry of entries.values()) {
+      if (isExpired(entry, now)) continue;
+      list.push({
+        service: entry.service,
+        isDict: entry.isDict,
+        from: entry.from,
+        to: entry.to,
+        fp: entry.fp,
+        normRaw: entry.normRaw,
+        text: entry.text,
+        dict: entry.dict,
+        detectedFrom: entry.detectedFrom,
+        tier: entry.tier,
+        chars: entry.chars,
+        createdAt: entry.createdAt,
+        lastAccessAt: entry.lastAccessAt,
+        hitCount: entry.hitCount
+      });
+    }
+    return JSON.stringify(
+      {
+        format: "inktrans-cache",
+        version: CACHE_SCHEMA_VERSION,
+        exportedAt: now,
+        count: list.length,
+        entries: list
+      },
+      null,
+      2
+    );
+  };
+  const importJson = async (jsonStr, now = Date.now()) => {
+    if (typeof jsonStr !== "string" || !jsonStr.trim()) {
+      throw new Error("Cache JSON must be a non-empty string");
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(jsonStr);
+    } catch (err) {
+      throw new Error(`Invalid JSON: ${err?.message || String(err)}`);
+    }
+    const rawList = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" && Array.isArray(parsed.entries) ? parsed.entries : null;
+    if (!rawList) {
+      throw new Error("Cache JSON must contain an entries array");
+    }
+    let imported = 0;
+    let skipped = 0;
+    for (const item of rawList) {
+      const clean = sanitizeImportedEntry(item, now, resolveTier);
+      if (!clean || isExpired(clean, now)) {
+        skipped++;
+        continue;
+      }
+      const existing = entries.get(clean.k);
+      if (existing) {
+        const useIncoming = clean.lastAccessAt >= existing.lastAccessAt;
+        const merged = {
+          ...useIncoming ? clean : existing,
+          createdAt: Math.min(existing.createdAt, clean.createdAt),
+          lastAccessAt: Math.max(existing.lastAccessAt, clean.lastAccessAt),
+          hitCount: Math.max(existing.hitCount, clean.hitCount)
+        };
+        unindexEntry(clean.k, false);
+        indexEntry(merged);
+      } else {
+        indexEntry(clean);
+      }
+      dirtyBuckets.add(getBucketIndex(clean.k));
+      imported++;
+    }
+    if (imported > 0) {
+      metaDirty = true;
+      prune({ maxSize, ttlDays, now });
+      await persistNow();
+    }
+    return { imported, skipped, total: entries.size };
+  };
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    if (persistTimer != null) {
+      clrTimer(persistTimer);
+      persistTimer = null;
+    }
+    entries.clear();
+    detectedIndex.clear();
+    for (const setRef of bucketKeys) setRef.clear();
+    dirtyBuckets.clear();
+  };
+  return {
+    get size() {
+      return entries.size;
+    },
+    load,
+    configure,
+    get,
+    set,
+    prune,
+    pruneExpiredNow,
+    persistNow,
+    clear,
+    getStats,
+    exportJson,
+    importJson,
+    dispose
+  };
+}
+
 // src/core/settings.js
 var settings_exports = {};
 __export(settings_exports, {
+  BAIDU_FIELD_DOMAINS: () => BAIDU_FIELD_DOMAINS,
+  CACHE_TTL_OPTIONS: () => CACHE_TTL_OPTIONS,
+  DEEPL_FORMALITIES: () => DEEPL_FORMALITIES,
   DEFAULT_SETTINGS: () => DEFAULT_SETTINGS,
+  HIDDEN_KEYRING_SENTINEL: () => HIDDEN_KEYRING_SENTINEL,
   LINE_HEIGHT_OPTIONS: () => LINE_HEIGHT_OPTIONS,
-  LLM_PROMPT_PRESETS: () => LLM_PROMPT_PRESETS2,
+  LLM_PROMPT_PRESETS: () => LLM_PROMPT_PRESETS,
+  MAX_CACHE_SIZE: () => MAX_CACHE_SIZE,
+  MAX_FONT_SIZE: () => MAX_FONT_SIZE,
+  MIN_FONT_SIZE: () => MIN_FONT_SIZE,
   NOTE_INSERT_MODES: () => NOTE_INSERT_MODES,
   SECRET_KEYS: () => SECRET_KEYS,
-  SECRET_KEY_PREFIX: () => SECRET_KEY_PREFIX2,
+  SECRET_KEY_PREFIX: () => SECRET_KEY_PREFIX,
   SECRET_SERVICE_IDS: () => SECRET_SERVICE_IDS,
   SELECTION_TRIGGER_MODES: () => SELECTION_TRIGGER_MODES,
+  TENCENT_REGIONS: () => TENCENT_REGIONS,
+  THINKING_LEVELS: () => THINKING_LEVELS,
   TRIGGER_ICON_BEHAVIORS: () => TRIGGER_ICON_BEHAVIORS,
   TRIGGER_MODIFIERS: () => TRIGGER_MODIFIERS,
+  YOUDAO_DOMAINS: () => YOUDAO_DOMAINS,
   buildSettingsSchema: () => buildSettingsSchema,
   detectIsDesktop: () => detectIsDesktop,
   exportSecretsJson: () => exportSecretsJson,
   hydrateDefaultSettings: () => hydrateDefaultSettings,
   normalizeSettings: () => normalizeSettings,
   parseSecretsJson: () => parseSecretsJson
+});
+
+// src/ui/overlay.js
+var overlay_exports = {};
+__export(overlay_exports, {
+  BASE_DIALOG_Z_INDEX: () => BASE_DIALOG_Z_INDEX,
+  MAX_DIALOG_Z_INDEX: () => MAX_DIALOG_Z_INDEX,
+  NUDGE_LAYER_Z_INDEX: () => NUDGE_LAYER_Z_INDEX,
+  POPUP_Z_INDEX: () => POPUP_Z_INDEX,
+  TOAST_LAYER_Z_INDEX: () => TOAST_LAYER_Z_INDEX,
+  TRIGGER_BADGE_Z_INDEX: () => TRIGGER_BADGE_Z_INDEX,
+  allocateDialogZIndex: () => allocateDialogZIndex,
+  bringLayerToFront: () => bringLayerToFront,
+  disposeOverlays: () => disposeOverlays,
+  hasHighOverlayOpen: () => hasHighOverlayOpen,
+  notifyPlugin: () => notifyPlugin
+});
+var POPUP_Z_INDEX = 70;
+var TRIGGER_BADGE_Z_INDEX = 68;
+var BASE_DIALOG_Z_INDEX = 10100;
+var MAX_DIALOG_Z_INDEX = 10280;
+var TOAST_LAYER_Z_INDEX = 10300;
+var NUDGE_LAYER_Z_INDEX = 10090;
+var nextDialogZ = BASE_DIALOG_Z_INDEX;
+var toastLayerEl = null;
+var activeToastTimers = /* @__PURE__ */ new Set();
+function isElementVisible(node) {
+  if (!node || node.hidden) return false;
+  if (node.classList?.contains("is-hidden")) return false;
+  try {
+    const st = globalThis.getComputedStyle?.(node);
+    if (st && (st.display === "none" || st.visibility === "hidden" || st.opacity === "0")) {
+      return false;
+    }
+  } catch {
+  }
+  return true;
+}
+function allocateDialogZIndex() {
+  if (nextDialogZ >= MAX_DIALOG_Z_INDEX) {
+    nextDialogZ = BASE_DIALOG_Z_INDEX;
+  }
+  return nextDialogZ++;
+}
+function bringLayerToFront(layerEl) {
+  if (!layerEl || !layerEl.style) return BASE_DIALOG_Z_INDEX;
+  const z = allocateDialogZIndex();
+  layerEl.style.zIndex = String(z);
+  return z;
+}
+function hasHighOverlayOpen() {
+  if (typeof document === "undefined" || !document.body) return false;
+  try {
+    const nodes = document.querySelectorAll(
+      ".modal-backdrop, .modal, .mzt-dialog-card, .mzt-dialog-layer .mzt-dialog-card"
+    );
+    for (const node of nodes) {
+      if (isElementVisible(node)) return true;
+    }
+  } catch {
+  }
+  return false;
+}
+function ensureToastLayer() {
+  if (typeof document === "undefined" || !document.body) return null;
+  if (toastLayerEl && toastLayerEl.isConnected) {
+    return toastLayerEl;
+  }
+  const existing = document.body.querySelector('.mzt-toast-layer[data-plugin="morz-translate"]');
+  if (existing) {
+    toastLayerEl = existing;
+    return toastLayerEl;
+  }
+  const layer = document.createElement("div");
+  layer.className = "mzt-toast-layer";
+  layer.dataset.plugin = "morz-translate";
+  layer.dataset.morzOverlay = "true";
+  layer.setAttribute("role", "status");
+  layer.setAttribute("aria-live", "polite");
+  layer.style.zIndex = String(TOAST_LAYER_Z_INDEX);
+  document.body.appendChild(layer);
+  toastLayerEl = layer;
+  return layer;
+}
+function showTopLayerToast(message, { kind = "info", timeout } = {}) {
+  const layer = ensureToastLayer();
+  if (!layer) return null;
+  const ms = typeof timeout === "number" && Number.isFinite(timeout) ? timeout : kind === "error" ? 5200 : 3200;
+  while (layer.children.length >= 4) {
+    layer.firstElementChild?.remove();
+  }
+  const item = document.createElement("div");
+  item.className = `mzt-toast mzt-toast-${kind || "info"}`;
+  const dot = document.createElement("span");
+  dot.className = "mzt-toast-dot";
+  dot.setAttribute("aria-hidden", "true");
+  const textEl = document.createElement("span");
+  textEl.className = "mzt-toast-msg";
+  textEl.textContent = String(message || "");
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "mzt-toast-close";
+  closeBtn.setAttribute("aria-label", "Close");
+  closeBtn.textContent = "×";
+  let dismissed = false;
+  let timerId = null;
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      activeToastTimers.delete(timerId);
+      timerId = null;
+    }
+    item.remove();
+    if (layer.children.length === 0 && toastLayerEl === layer) {
+      layer.remove();
+      toastLayerEl = null;
+    }
+  };
+  closeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    dismiss();
+  });
+  item.append(dot, textEl, closeBtn);
+  layer.appendChild(item);
+  if (ms > 0) {
+    timerId = setTimeout(dismiss, ms);
+    activeToastTimers.add(timerId);
+  }
+  return { dismiss, element: item };
+}
+function notifyPlugin(ctx, msg, kindOrOpts = "info", timeoutArg) {
+  const text = String(msg || "").trim();
+  if (!text) return null;
+  let kind = "info";
+  let timeout;
+  let forceTopLayer = false;
+  if (kindOrOpts && typeof kindOrOpts === "object") {
+    kind = kindOrOpts.kind || "info";
+    timeout = kindOrOpts.timeout;
+    forceTopLayer = Boolean(kindOrOpts.forceTopLayer);
+  } else {
+    kind = String(kindOrOpts || "info");
+    timeout = timeoutArg;
+  }
+  const effTimeout = typeof timeout === "number" && Number.isFinite(timeout) ? timeout : kind === "error" ? 5200 : 3200;
+  const overlayOpen = forceTopLayer || hasHighOverlayOpen();
+  if (overlayOpen && typeof document !== "undefined" && document.body) {
+    const handle = showTopLayerToast(text, { kind, timeout: effTimeout });
+    const hasRealHostToast = Boolean(document.body.querySelector(".toast-host"));
+    const hasHostModal = Boolean(document.body.querySelector(".modal-backdrop"));
+    if (!hasRealHostToast && !hasHostModal) {
+      try {
+        ctx?.ui?.notice?.(text, { kind, timeout: effTimeout });
+      } catch {
+      }
+    }
+    return handle;
+  }
+  try {
+    ctx?.ui?.notice?.(text, { kind, timeout: effTimeout });
+    return null;
+  } catch {
+    if (typeof document !== "undefined" && document.body) {
+      return showTopLayerToast(text, { kind, timeout: effTimeout });
+    }
+    return null;
+  }
+}
+function disposeOverlays() {
+  for (const id of [...activeToastTimers]) {
+    try {
+      clearTimeout(id);
+    } catch {
+    }
+  }
+  activeToastTimers.clear();
+  if (toastLayerEl) {
+    try {
+      toastLayerEl.remove();
+    } catch {
+    }
+    toastLayerEl = null;
+  }
+  if (typeof document !== "undefined" && document.body) {
+    try {
+      document.body.querySelectorAll('.mzt-toast-layer[data-plugin="morz-translate"], .mzt-toast-layer').forEach((n) => n.remove());
+    } catch {
+    }
+  }
+  nextDialogZ = BASE_DIALOG_Z_INDEX;
+}
+
+// src/core/settings.js
+var SECRET_KEY_PREFIX = "secret_";
+var SECRET_SERVICE_IDS = [
+  // 可选密钥 / 反代 URL（免密组 & 外部配置组）
+  "google",
+  "googleapi",
+  "deeplcustom",
+  "libretranslate",
+  "mtranserver",
+  // 国内云服务（需密钥）
+  "aliyun",
+  "baidu",
+  "baidufield",
+  "caiyun",
+  "huoshan",
+  "niutranspro",
+  "qwenmt",
+  "tencent",
+  "xftrans",
+  "youdaozhiyun",
+  "youdaozhiyunllm",
+  // 国际云服务（需密钥）
+  "deeplfree",
+  "deeplpro",
+  "microsoft",
+  "openl",
+  "wordstalk",
+  // LLM 引擎家族
+  "chatgpt",
+  "azuregpt",
+  "claude",
+  "gemini",
+  "customgpt1",
+  "customgpt2",
+  "customgpt3",
+  // LLM 智能词典（可选独立密钥，留空复用指定 LLM）
+  "llmdict"
+];
+var SECRET_KEYS = SECRET_SERVICE_IDS.map((id) => `${SECRET_KEY_PREFIX}${id}`);
+var SECRET_LABELS = {
+  google: ["Google 反代地址", "Google Proxy URL"],
+  googleapi: ["Google (API) 反代地址", "Google (API) Proxy URL"],
+  deeplcustom: ["DeepLX (API) Token", "DeepLX (API) Token"],
+  libretranslate: ["LibreTranslate API Key", "LibreTranslate API Key"],
+  mtranserver: ["MTranServer Token", "MTranServer Token"],
+  aliyun: ["阿里云翻译密钥", "Aliyun Translate Key"],
+  baidu: ["百度翻译密钥", "Baidu Translate Key"],
+  baidufield: ["百度领域翻译密钥", "Baidu Field Translate Key"],
+  caiyun: ["彩云小译 Token", "Caiyun AI Token"],
+  huoshan: ["火山翻译密钥", "Volcengine Translate Key"],
+  niutranspro: ["小牛翻译 API Key", "NiuTrans API Key"],
+  qwenmt: ["百炼 Qwen-MT API Key", "DashScope Qwen-MT Key"],
+  tencent: ["腾讯云 TMT 密钥", "Tencent Cloud TMT Key"],
+  xftrans: ["讯飞翻译密钥", "iFlytek Translate Key"],
+  youdaozhiyun: ["有道智云密钥", "Youdao Zhiyun Key"],
+  youdaozhiyunllm: ["有道子曰大模型密钥", "Youdao LLM Key"],
+  deeplfree: ["DeepL Free 密钥", "DeepL Free Key"],
+  deeplpro: ["DeepL Pro 密钥", "DeepL Pro Key"],
+  microsoft: ["微软翻译密钥", "Microsoft Translator Key"],
+  openl: ["OpenL 密钥", "OpenL API Key"],
+  wordstalk: ["WordsTalk API Key", "WordsTalk API Key"],
+  chatgpt: ["OpenAI / ChatGPT API Key", "OpenAI / ChatGPT API Key"],
+  azuregpt: ["Azure OpenAI API Key", "Azure OpenAI API Key"],
+  claude: ["Anthropic Claude API Key", "Anthropic Claude API Key"],
+  gemini: ["Google Gemini API Key", "Google Gemini API Key"],
+  customgpt1: ["自定义 GPT 1 API Key", "Custom GPT 1 API Key"],
+  customgpt2: ["自定义 GPT 2 API Key", "Custom GPT 2 API Key"],
+  customgpt3: ["自定义 GPT 3 API Key", "Custom GPT 3 API Key"],
+  llmdict: ["LLM 词典独立密钥", "LLM Dictionary Key"]
+};
+var NOTE_INSERT_MODES = ["append", "blockquote", "callout", "replace", "custom"];
+var SELECTION_TRIGGER_MODES = ["auto", "icon", "modifier", "manual"];
+var TRIGGER_ICON_BEHAVIORS = ["hover", "click"];
+var TRIGGER_MODIFIERS = ["alt", "ctrl", "shift"];
+var MIN_FONT_SIZE = 10;
+var MAX_FONT_SIZE = 28;
+var MAX_CACHE_SIZE = 2e4;
+var LINE_HEIGHT_OPTIONS = ["1.2", "1.35", "1.5", "1.65", "1.8", "2.0"];
+var CACHE_TTL_OPTIONS = [
+  ["7", "7 天（短期）", "7 days (short-term)"],
+  ["30", "30 天（月度）", "30 days (monthly)"],
+  ["90", "90 天（推荐 · 滑动续期）", "90 days (recommended · sliding)"],
+  ["180", "180 天（半年）", "180 days (6 months)"],
+  ["365", "365 天（年度）", "365 days (1 year)"],
+  ["0", "永久保留（仅受容量上限控制）", "Forever (size-capped only)"]
+];
+var LLM_PROMPT_PRESETS = {
+  academic: "As an academic expert with specialized knowledge in various fields, please provide a proficient and precise translation from ${langFrom} to ${langTo} of the academic text enclosed in 🔤. Preserve technical terminology, mathematical notation, Markdown formatting, and scholarly tone accurately. The text is as follows: 🔤 ${sourceText} 🔤 Please provide only the translated result without any additional explanation and remove 🔤.",
+  general: "Translate the following text from ${langFrom} to ${langTo} in a natural, fluent, and idiomatic style while preserving the original meaning and formatting. The text is as follows: 🔤 ${sourceText} 🔤 Output only the translated result without any additional explanation and remove 🔤.",
+  literal: "Provide a faithful, close, literal translation from ${langFrom} to ${langTo} of the text below, preserving sentence structure, technical terms, and formatting as closely as possible. The text is as follows: 🔤 ${sourceText} 🔤 Output only the translated result without any additional explanation and remove 🔤.",
+  polish: "Translate and polish the following text from ${langFrom} to ${langTo} into publication-ready, idiomatic academic prose with improved clarity, conciseness, and flow while keeping the exact meaning intact. The text is as follows: 🔤 ${sourceText} 🔤 Output only the polished translation without any additional explanation and remove 🔤.",
+  custom: ""
+};
+var TENCENT_REGIONS = [
+  ["ap-shanghai", "上海 (ap-shanghai)"],
+  ["ap-beijing", "北京 (ap-beijing)"],
+  ["ap-guangzhou", "广州 (ap-guangzhou)"],
+  ["ap-chengdu", "成都 (ap-chengdu)"],
+  ["ap-chongqing", "重庆 (ap-chongqing)"],
+  ["ap-hongkong", "中国香港 (ap-hongkong)"],
+  ["ap-shanghai-fsi", "上海金融 (ap-shanghai-fsi)"],
+  ["ap-shenzhen-fsi", "深圳金融 (ap-shenzhen-fsi)"],
+  ["ap-singapore", "新加坡 (ap-singapore)"],
+  ["ap-tokyo", "东京 (ap-tokyo)"],
+  ["ap-seoul", "首尔 (ap-seoul)"],
+  ["ap-bangkok", "曼谷 (ap-bangkok)"],
+  ["eu-frankfurt", "法兰克福 (eu-frankfurt)"],
+  ["na-ashburn", "弗吉尼亚 (na-ashburn)"],
+  ["na-siliconvalley", "硅谷 (na-siliconvalley)"]
+];
+var BAIDU_FIELD_DOMAINS = [
+  ["academic", "学术论文 (academic)", "Academic"],
+  ["it", "信息技术 (it)", "IT / Computing"],
+  ["finance", "金融财经 (finance)", "Finance"],
+  ["senimed", "生物医药 (senimed)", "Biomedicine"],
+  ["machinery", "机械制造 (machinery)", "Machinery"],
+  ["aerospace", "航空航天 (aerospace)", "Aerospace"],
+  ["law", "法律法规 (law)", "Law"],
+  ["contract", "合同文本 (contract)", "Contract"],
+  ["news", "新闻资讯 (news)", "News"],
+  ["wiki", "人文社科 (wiki)", "Humanities"],
+  ["novel", "网络文学 (novel)", "Fiction"]
+];
+var YOUDAO_DOMAINS = [
+  ["general", "通用 (general)", "General"],
+  ["computers", "计算机 (computers)", "Computers"],
+  ["medicine", "医学 (medicine)", "Medicine"],
+  ["finance", "金融经济 (finance)", "Finance"],
+  ["game", "游戏 (game)", "Gaming"]
+];
+var DEEPL_FORMALITIES = [
+  ["default", "默认 (default)", "Default"],
+  ["more", "正式 (more)", "More formal"],
+  ["less", "口语 (less)", "Less formal"],
+  ["prefer_more", "优先正式 (prefer_more)", "Prefer more formal"],
+  ["prefer_less", "优先口语 (prefer_less)", "Prefer less formal"]
+];
+var THINKING_LEVELS = [
+  ["default", "默认（不传参数）", "Default (omit)"],
+  ["off", "关闭思考", "Off"],
+  ["low", "低 (low)", "Low"],
+  ["medium", "中 (medium)", "Medium"],
+  ["high", "高 (high)", "High"]
+];
+var DEFAULT_SECRET_MAP = Object.fromEntries(SECRET_KEYS.map((k) => [k, ""]));
+var DEFAULT_SETTINGS = Object.freeze({
+  // ── 通用 ──
+  autoTranslate: true,
+  enablePopup: true,
+  selectionTriggerMode: "auto",
+  triggerIconBehavior: "hover",
+  triggerModifier: "alt",
+  hidePopupTextarea: false,
+  enableDict: true,
+  dictProgressiveDisclosure: true,
+  showPlayBtn: true,
+  autoPlay: false,
+  enableNote: true,
+  noteInsertMode: "append",
+  noteTemplate: "\n> {{result}}\n",
+  protectMarkdown: true,
+  mergeLineBreaks: true,
+  enablePdfAdapter: true,
+  concatKey: true,
+  attachDocContext: false,
+  llmStream: true,
+  sponsorReminder: true,
+  // ── 服务 ──
+  translateService: "bing",
+  dictService: "youdaodict",
+  sourceLanguage: "auto",
+  targetLanguage: "zh-Hans",
+  secondTargetLanguage: "en",
+  fallbackServices: ["huoshanweb", "googleapi", "mymemory"],
+  disabledServices: [],
+  hideUnconfiguredServices: true,
+  configService: "chatgpt",
+  // ── 服务专属参数 ──
+  // Google 反代
+  googleEndpoint: "",
+  googleapiEndpoint: "",
+  // CNKI
+  cnkiRegex: "(查看名企职位.+?https://dict\\.cnki\\.net[a-zA-Z./]+\\.html?)",
+  cnkiUseSplit: true,
+  // MyMemory
+  mymemoryEmail: "",
+  // DeepLX / Self-hosted
+  deeplxEndpoint: "https://www2.deepl.com/jsonrpc",
+  deeplcustomEndpoint: "",
+  libretranslateEndpoint: "http://localhost:5000",
+  mtranserverEndpoint: "http://localhost:8989/translate",
+  mtranserverV3: false,
+  nllbMode: "nllb-api",
+  nllbApiEndpoint: "http://localhost:7860",
+  nllbServeEndpoint: "http://localhost:6060",
+  potPort: 60828,
+  // 国内云
+  youdaozhiyunDomain: "general",
+  youdaozhiyunllmModel: "0",
+  youdaozhiyunllmEndpoint: "https://openapi.youdao.com/proxy/http/llm-trans",
+  youdaozhiyunllmPrompt: "",
+  baidufieldDomain: "academic",
+  tencentRegion: "ap-shanghai",
+  tencentProjectId: "0",
+  tencentTermRepoIDList: "",
+  tencentSentRepoIDList: "",
+  aliyunAction: "TranslateGeneral",
+  aliyunScene: "general",
+  qwenmtEndpoint: "https://dashscope.aliyuncs.com/compatible-mode",
+  qwenmtModel: "qwen-mt-plus",
+  qwenmtDomains: "",
+  niutransEndpoint: "https://api.niutrans.com/NiuTransServer/translation",
+  niutransDictNo: "",
+  niutransMemoryNo: "",
+  xftransEngine: "xftrans",
+  // 国际云
+  deeplFormality: "default",
+  deeplProEndpoint: "https://api.deepl.com/v2/translate",
+  microsoftRegion: "",
+  // ChatGPT
+  chatgptEndpoint: "https://api.openai.com/v1/chat/completions",
+  chatgptModel: "gpt-4o-mini",
+  chatgptTemperature: "0.3",
+  chatgptThinkingLevel: "default",
+  chatgptPromptPreset: "academic",
+  chatgptPrompt: "",
+  chatgptCustomParams: "",
+  chatgptCustomHeaders: "",
+  // AzureGPT
+  azuregptEndpoint: "",
+  azuregptModel: "",
+  azuregptApiVersion: "2024-06-01",
+  azuregptTemperature: "0.3",
+  azuregptThinkingLevel: "default",
+  azuregptPromptPreset: "academic",
+  azuregptPrompt: "",
+  azuregptCustomParams: "",
+  azuregptCustomHeaders: "",
+  // Claude
+  claudeEndpoint: "https://api.anthropic.com/v1/messages",
+  claudeModel: "claude-3-7-sonnet-20250219",
+  claudeTemperature: "0.3",
+  claudeMaxTokens: 4096,
+  claudeThinkingLevel: "default",
+  claudePromptPreset: "academic",
+  claudePrompt: "",
+  claudeCustomParams: "",
+  claudeCustomHeaders: "",
+  // Gemini
+  geminiEndpoint: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite",
+  geminiTemperature: "0.3",
+  geminiThinkingLevel: "default",
+  geminiPromptPreset: "academic",
+  geminiPrompt: "",
+  geminiCustomParams: "",
+  geminiCustomHeaders: "",
+  // CustomGPT 1-3
+  customgpt1Name: "",
+  customgpt1ApiFormat: "openai",
+  customgpt1Endpoint: "",
+  customgpt1Model: "",
+  customgpt1Temperature: "0.3",
+  customgpt1ThinkingLevel: "default",
+  customgpt1PromptPreset: "academic",
+  customgpt1Prompt: "",
+  customgpt1CustomParams: "",
+  customgpt1CustomHeaders: "",
+  customgpt2Name: "",
+  customgpt2ApiFormat: "openai",
+  customgpt2Endpoint: "",
+  customgpt2Model: "",
+  customgpt2Temperature: "0.3",
+  customgpt2ThinkingLevel: "default",
+  customgpt2PromptPreset: "academic",
+  customgpt2Prompt: "",
+  customgpt2CustomParams: "",
+  customgpt2CustomHeaders: "",
+  customgpt3Name: "",
+  customgpt3ApiFormat: "openai",
+  customgpt3Endpoint: "",
+  customgpt3Model: "",
+  customgpt3Temperature: "0.3",
+  customgpt3ThinkingLevel: "default",
+  customgpt3PromptPreset: "academic",
+  customgpt3Prompt: "",
+  customgpt3CustomParams: "",
+  customgpt3CustomHeaders: "",
+  // LLM Dict
+  llmdictService: "",
+  // ── 界面 ──
+  fontSize: 13,
+  lineHeight: "1.5",
+  reverseOrder: false,
+  showSidebarRaw: true,
+  showSidebarEngine: true,
+  showSidebarLanguage: true,
+  showSidebarSettings: true,
+  showSidebarConcat: true,
+  showSidebarCopy: true,
+  keepPopupSize: false,
+  // ── 缓存与高级 ──
+  stripEmptyLines: false,
+  disabledLanguages: "zh,zh-CN,zh-Hans,中文",
+  resultRegex: "",
+  splitChar: "🔤",
+  extraServices: ["bing", "huoshanweb"],
+  cacheSize: 2e3,
+  cacheTtlDays: 90,
+  historySize: 200,
+  hotkeyTranslate: "",
+  hotkeyPanel: "",
+  hotkeyStandalone: "",
+  // ── 全部密钥字段 ──
+  ...DEFAULT_SECRET_MAP
+});
+function detectIsDesktop(ctx) {
+  if (ctx && typeof ctx.isDesktop === "boolean") return ctx.isDesktop;
+  if (ctx && typeof ctx.platform === "string") {
+    const p = ctx.platform.toLowerCase();
+    if (p === "desktop" || p === "tauri" || p === "windows" || p === "macos" || p === "linux") return true;
+    if (p === "web" || p === "pwa" || p === "mobile" || p === "android" || p === "ios") return false;
+  }
+  if (typeof globalThis.window !== "undefined") {
+    const win = globalThis.window;
+    if (win.__TAURI__ || win.__TAURI_INTERNALS__ || win.__TAURI_IPC__) return true;
+    const loc = win.location;
+    if (loc) {
+      if (loc.protocol === "tauri:" || loc.hostname === "tauri.localhost") return true;
+      if (loc.protocol === "http:" || loc.protocol === "https:") return false;
+    }
+  }
+  try {
+    if (ctx && "tools" in ctx && ctx.tools !== void 0) return true;
+  } catch {
+  }
+  return true;
+}
+function resolveUiLang(ctx) {
+  try {
+    const lang = ctx?.i18n?.language?.();
+    if (typeof lang === "string" && lang.trim()) return lang.trim().toLowerCase();
+  } catch {
+  }
+  if (typeof navigator !== "undefined" && typeof navigator.language === "string") {
+    return navigator.language.toLowerCase();
+  }
+  return "zh";
+}
+function computeContextualDefaults(ctx) {
+  const isDesktop = detectIsDesktop(ctx);
+  const uiLang = resolveUiLang(ctx);
+  const isZh = uiLang.startsWith("zh");
+  return {
+    ...DEFAULT_SETTINGS,
+    dictService: isDesktop ? "youdaodict" : "freedictionaryapi",
+    targetLanguage: isZh ? "zh-Hans" : "en",
+    secondTargetLanguage: isZh ? "en" : "zh-Hans",
+    disabledLanguages: isZh ? "zh,zh-CN,zh-Hans,中文" : "",
+    fallbackServices: [...DEFAULT_SETTINGS.fallbackServices],
+    disabledServices: [...DEFAULT_SETTINGS.disabledServices],
+    extraServices: [...DEFAULT_SETTINGS.extraServices]
+  };
+}
+function toStringList(value, fallback = []) {
+  if (Array.isArray(value)) {
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const item of value) {
+      const s = String(item ?? "").trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    }
+    return out;
+  }
+  if (typeof value === "string") {
+    const seen = /* @__PURE__ */ new Set();
+    const out = [];
+    for (const part of value.split(/[,;，；\s]+/)) {
+      const s = part.trim();
+      if (s && !seen.has(s)) {
+        seen.add(s);
+        out.push(s);
+      }
+    }
+    return out;
+  }
+  return [...fallback];
+}
+function clampInt(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+function normalizeLineHeight(val) {
+  const s = String(val ?? "").trim();
+  if (LINE_HEIGHT_OPTIONS.includes(s)) return s;
+  const n = Number(s);
+  if (Number.isFinite(n) && n >= 1 && n <= 3) {
+    return String(Math.round(n * 100) / 100);
+  }
+  return DEFAULT_SETTINGS.lineHeight;
+}
+function normalizeTemp(val, fallback = "0.3") {
+  const s = String(val ?? "").trim();
+  if (!s) return fallback;
+  const n = Number(s);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.max(0, Math.min(2, n));
+  return String(Math.round(clamped * 100) / 100);
+}
+function safeNormalizeLang(code, fallback) {
+  const raw = String(code ?? "").trim();
+  if (!raw) return fallback;
+  if (raw.toLowerCase() === "auto") return "auto";
+  try {
+    const norm = typeof normalizeLangCode === "function" ? normalizeLangCode(raw) : raw;
+    return norm || fallback;
+  } catch {
+    return raw || fallback;
+  }
+}
+function applyLegacyMigration(src, target) {
+  if (!src || typeof src !== "object") return;
+  if (!target.secret_deeplfree && !target.secret_deeplpro && typeof src.deeplKey === "string" && src.deeplKey.trim()) {
+    const k = src.deeplKey.trim();
+    if (k.endsWith(":fx") || typeof src.deeplEndpoint === "string" && src.deeplEndpoint.includes("api-free")) {
+      target.secret_deeplfree = k;
+    } else {
+      target.secret_deeplpro = k;
+    }
+  }
+  if (typeof src.deeplEndpoint === "string" && src.deeplEndpoint.trim() && !src.deeplProEndpoint) {
+    const ep = src.deeplEndpoint.trim();
+    if (!ep.includes("api-free.deepl.com")) {
+      target.deeplProEndpoint = ep.endsWith("/v2/translate") ? ep : `${ep.replace(/\/+$/, "")}/v2/translate`;
+    }
+  }
+  if (!target.secret_microsoft && typeof src.microsoftKey === "string" && src.microsoftKey.trim()) {
+    const mk = src.microsoftKey.trim();
+    const mr = typeof src.microsoftRegion === "string" ? src.microsoftRegion.trim() : "";
+    target.secret_microsoft = mr && !mk.includes("#") ? `${mk}#${mr}` : mk;
+  }
+  if (!target.secret_chatgpt && typeof src.openaiKey === "string" && src.openaiKey.trim()) {
+    target.secret_chatgpt = src.openaiKey.trim();
+  }
+  if (!src.chatgptEndpoint && typeof src.openaiEndpoint === "string" && src.openaiEndpoint.trim()) {
+    target.chatgptEndpoint = src.openaiEndpoint.trim();
+  }
+  if (!src.chatgptModel && typeof src.openaiModel === "string" && src.openaiModel.trim()) {
+    target.chatgptModel = src.openaiModel.trim();
+  }
+  if (!src.chatgptPrompt && typeof src.openaiPrompt === "string" && src.openaiPrompt.trim()) {
+    target.chatgptPrompt = src.openaiPrompt.trim();
+    target.chatgptPromptPreset = "custom";
+  }
+  if (!target.secret_baidu && typeof src.baiduKey === "string" && src.baiduKey.trim()) {
+    target.secret_baidu = src.baiduKey.trim();
+  }
+  if (src.noteInsertMode === void 0 && src.noteReplaceRaw === true) {
+    target.noteInsertMode = "replace";
+  }
+  if (src.hideUnconfiguredServices === void 0 && typeof src.showUnconfigured === "boolean") {
+    target.hideUnconfiguredServices = !src.showUnconfigured;
+  }
+}
+function normalizeSettings(raw, ctx) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const base = computeContextualDefaults(ctx);
+  const out = { ...base };
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (src[key] !== void 0 && src[key] !== null) {
+      out[key] = src[key];
+    }
+  }
+  for (const [key, val] of Object.entries(src)) {
+    if (key.startsWith(SECRET_KEY_PREFIX) && val !== void 0 && val !== null) {
+      out[key] = String(val).trim();
+    }
+  }
+  applyLegacyMigration(src, out);
+  const boolKeys = [
+    "autoTranslate",
+    "enablePopup",
+    "hidePopupTextarea",
+    "enableDict",
+    "dictProgressiveDisclosure",
+    "showPlayBtn",
+    "autoPlay",
+    "enableNote",
+    "protectMarkdown",
+    "mergeLineBreaks",
+    "enablePdfAdapter",
+    "concatKey",
+    "attachDocContext",
+    "llmStream",
+    "sponsorReminder",
+    "hideUnconfiguredServices",
+    "cnkiUseSplit",
+    "mtranserverV3",
+    "reverseOrder",
+    "showSidebarRaw",
+    "showSidebarEngine",
+    "showSidebarLanguage",
+    "showSidebarSettings",
+    "showSidebarConcat",
+    "showSidebarCopy",
+    "keepPopupSize",
+    "stripEmptyLines"
+  ];
+  for (const k of boolKeys) {
+    out[k] = Boolean(out[k]);
+  }
+  out.fontSize = clampInt(out.fontSize, MIN_FONT_SIZE, MAX_FONT_SIZE, DEFAULT_SETTINGS.fontSize);
+  out.lineHeight = normalizeLineHeight(out.lineHeight);
+  out.cacheSize = clampInt(out.cacheSize, 0, MAX_CACHE_SIZE, DEFAULT_SETTINGS.cacheSize);
+  out.cacheTtlDays = clampInt(out.cacheTtlDays, 0, 3650, DEFAULT_SETTINGS.cacheTtlDays);
+  out.historySize = clampInt(out.historySize, 0, 500, DEFAULT_SETTINGS.historySize);
+  out.potPort = clampInt(out.potPort, 1, 65535, DEFAULT_SETTINGS.potPort);
+  out.claudeMaxTokens = clampInt(out.claudeMaxTokens, 256, 32768, DEFAULT_SETTINGS.claudeMaxTokens);
+  if (!NOTE_INSERT_MODES.includes(out.noteInsertMode)) {
+    out.noteInsertMode = DEFAULT_SETTINGS.noteInsertMode;
+  }
+  if (!SELECTION_TRIGGER_MODES.includes(out.selectionTriggerMode)) {
+    out.selectionTriggerMode = DEFAULT_SETTINGS.selectionTriggerMode;
+  }
+  if (!TRIGGER_ICON_BEHAVIORS.includes(out.triggerIconBehavior)) {
+    out.triggerIconBehavior = DEFAULT_SETTINGS.triggerIconBehavior;
+  }
+  if (!TRIGGER_MODIFIERS.includes(out.triggerModifier)) {
+    out.triggerModifier = DEFAULT_SETTINGS.triggerModifier;
+  }
+  out.sourceLanguage = safeNormalizeLang(out.sourceLanguage, "auto");
+  const normTarget = safeNormalizeLang(out.targetLanguage, base.targetLanguage);
+  out.targetLanguage = normTarget === "auto" ? base.targetLanguage : normTarget;
+  const rawSecond = String(src.secondTargetLanguage !== void 0 ? src.secondTargetLanguage : base.secondTargetLanguage ?? "").trim();
+  if (!rawSecond) {
+    out.secondTargetLanguage = "";
+  } else {
+    const normSecond = safeNormalizeLang(rawSecond, "");
+    out.secondTargetLanguage = normSecond === "auto" ? "" : normSecond;
+  }
+  out.translateService = String(out.translateService || base.translateService).trim() || base.translateService;
+  out.dictService = String(out.dictService || base.dictService).trim() || base.dictService;
+  out.configService = String(out.configService || DEFAULT_SETTINGS.configService).trim() || DEFAULT_SETTINGS.configService;
+  out.fallbackServices = toStringList(
+    src.fallbackServices !== void 0 ? src.fallbackServices : base.fallbackServices,
+    base.fallbackServices
+  );
+  out.disabledServices = toStringList(
+    src.disabledServices !== void 0 ? src.disabledServices : base.disabledServices,
+    base.disabledServices
+  );
+  out.extraServices = toStringList(
+    src.extraServices !== void 0 ? src.extraServices : base.extraServices,
+    base.extraServices
+  );
+  for (const prefix of ["chatgpt", "azuregpt", "claude", "gemini", "customgpt1", "customgpt2", "customgpt3"]) {
+    const tk = `${prefix}Temperature`;
+    if (tk in out) out[tk] = normalizeTemp(out[tk], DEFAULT_SETTINGS[tk]);
+  }
+  for (const n of [1, 2, 3]) {
+    const nk = `customgpt${n}Name`;
+    out[nk] = String(out[nk] ?? "").trim().slice(0, 20);
+    const fk = `customgpt${n}ApiFormat`;
+    if (out[fk] !== "openai" && out[fk] !== "anthropic") {
+      out[fk] = "openai";
+    }
+  }
+  const trimKeys = [
+    "googleEndpoint",
+    "googleapiEndpoint",
+    "mymemoryEmail",
+    "deeplxEndpoint",
+    "deeplcustomEndpoint",
+    "libretranslateEndpoint",
+    "mtranserverEndpoint",
+    "nllbApiEndpoint",
+    "nllbServeEndpoint",
+    "youdaozhiyunllmEndpoint",
+    "tencentProjectId",
+    "tencentTermRepoIDList",
+    "tencentSentRepoIDList",
+    "aliyunScene",
+    "qwenmtEndpoint",
+    "qwenmtModel",
+    "qwenmtDomains",
+    "niutransEndpoint",
+    "niutransDictNo",
+    "niutransMemoryNo",
+    "deeplProEndpoint",
+    "microsoftRegion",
+    "chatgptEndpoint",
+    "chatgptModel",
+    "azuregptEndpoint",
+    "azuregptModel",
+    "azuregptApiVersion",
+    "claudeEndpoint",
+    "claudeModel",
+    "geminiEndpoint",
+    "customgpt1Endpoint",
+    "customgpt1Model",
+    "customgpt2Endpoint",
+    "customgpt2Model",
+    "customgpt3Endpoint",
+    "customgpt3Model",
+    "disabledLanguages",
+    "resultRegex",
+    "hotkeyTranslate",
+    "hotkeyPanel",
+    "hotkeyStandalone"
+  ];
+  for (const k of trimKeys) {
+    out[k] = String(out[k] ?? "").trim();
+  }
+  out.noteTemplate = String(out.noteTemplate ?? DEFAULT_SETTINGS.noteTemplate);
+  out.splitChar = String(out.splitChar ?? DEFAULT_SETTINGS.splitChar);
+  out.cnkiRegex = String(out.cnkiRegex ?? DEFAULT_SETTINGS.cnkiRegex);
+  for (const sk of SECRET_KEYS) {
+    out[sk] = String(out[sk] ?? "").trim();
+  }
+  return out;
+}
+function exportSecretsJson(settings) {
+  const src = settings && typeof settings === "object" ? settings : {};
+  const exported = {};
+  const keys = new Set(SECRET_KEYS);
+  for (const k of Object.keys(src)) {
+    if (k.startsWith(SECRET_KEY_PREFIX)) keys.add(k);
+  }
+  for (const key of keys) {
+    const val = String(src[key] ?? "").trim();
+    if (val) {
+      const serviceId = key.slice(SECRET_KEY_PREFIX.length);
+      exported[serviceId] = val;
+    }
+  }
+  return JSON.stringify(exported, null, 2);
+}
+var FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function parseSecretsJson(jsonStr) {
+  if (typeof jsonStr !== "string" || !jsonStr.trim()) {
+    throw new Error("Secrets JSON must be a non-empty JSON object");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonStr);
+  } catch (err) {
+    throw new Error(`Invalid JSON: ${err?.message || String(err)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("Secrets JSON must be a plain object mapping service ID to secret");
+  }
+  const patch = /* @__PURE__ */ Object.create(null);
+  for (const [rawKey, rawVal] of Object.entries(parsed)) {
+    const trimmedKey = String(rawKey || "").trim();
+    if (!trimmedKey || FORBIDDEN_KEYS.has(trimmedKey)) continue;
+    const serviceId = trimmedKey.startsWith(SECRET_KEY_PREFIX) ? trimmedKey.slice(SECRET_KEY_PREFIX.length) : trimmedKey;
+    if (!serviceId || FORBIDDEN_KEYS.has(serviceId) || !/^[a-z0-9][a-z0-9_-]*$/i.test(serviceId)) {
+      throw new Error(`Invalid service ID in secrets JSON: "${rawKey}"`);
+    }
+    if (rawVal !== null && rawVal !== void 0 && typeof rawVal !== "string") {
+      throw new Error(`Secret value for "${serviceId}" must be a string`);
+    }
+    patch[`${SECRET_KEY_PREFIX}${serviceId}`] = rawVal == null ? "" : rawVal.trim();
+  }
+  return { ...patch };
+}
+async function hydrateDefaultSettings(ctx) {
+  let stored = {};
+  try {
+    stored = await ctx?.settings?.get?.() || {};
+  } catch {
+    stored = {};
+  }
+  const normalized = normalizeSettings(stored, ctx);
+  if (ctx?.settings?.set) {
+    const missingPatch = {};
+    let hasChanges = false;
+    for (const key of Object.keys(DEFAULT_SETTINGS)) {
+      if (key.startsWith(SECRET_KEY_PREFIX)) {
+        if (!stored[key] && normalized[key]) {
+          missingPatch[key] = normalized[key];
+          hasChanges = true;
+        }
+        continue;
+      }
+      if (stored[key] === void 0) {
+        missingPatch[key] = normalized[key];
+        hasChanges = true;
+      }
+    }
+    if (hasChanges) {
+      try {
+        await ctx.settings.set(missingPatch);
+      } catch {
+      }
+    }
+  }
+  return normalized;
+}
+var HIDDEN_KEYRING_SENTINEL = "__mzt_keyring_registry__";
+function buildSettingsSchema(ctx, i18n, actions = {}) {
+  const isZh = typeof i18n?.isZh === "function" ? i18n.isZh() : resolveUiLang(ctx).startsWith("zh");
+  const L3 = (key, zh, en) => {
+    try {
+      const v = i18n?.t?.(key);
+      if (v && v !== key) return v;
+    } catch {
+    }
+    return isZh ? zh : en;
+  };
+  const notify4 = (msg, kind = "info") => {
+    notifyPlugin(ctx, msg, { kind, timeout: kind === "error" ? 6e3 : 3500 });
+  };
+  const hiddenSecretFields = SECRET_SERVICE_IDS.map((id) => {
+    const pair = SECRET_LABELS[id];
+    const label = pair ? isZh ? pair[0] : pair[1] : `${id} API Key`;
+    return {
+      key: `${SECRET_KEY_PREFIX}${id}`,
+      label,
+      type: "password",
+      secret: true,
+      showIf: { key: "openSettingsCenter", equals: HIDDEN_KEYRING_SENTINEL }
+    };
+  });
+  return [
+    {
+      key: "openSettingsCenter",
+      label: L3("set.openSettingsCenter", "墨译 · 统一设置中心", "InkTrans Settings Center"),
+      type: "button",
+      value: L3("btn.openSettingsCenter", "打开墨译设置中心 ⚙️", "Open InkTrans Settings ⚙️"),
+      help: L3(
+        "set.openSettingsCenterHelp",
+        "全部配置（48 引擎与密钥、防打扰划词触发、长效缓存管理、外观字号与快捷键）均已整合至墨译分标签设置中心，支持「应用」不关窗与未保存改动提醒。",
+        "All settings (48 engines & keys, selection triggers, long-term cache, UI & shortcuts) are unified in InkTrans's tabbed Settings Center with Apply-without-closing and unsaved-changes protection."
+      ),
+      action: async () => {
+        try {
+          await (actions.openSettingsCenter || actions.openSettings || actions.onOpenSettings)?.();
+        } catch (err) {
+          notify4(String(err?.message || err), "error");
+        }
+      }
+    },
+    {
+      key: "openKeyManager",
+      label: L3("set.openKeyManager", "服务密钥管理", "Service API Keys"),
+      type: "button",
+      value: L3("btn.openKeyManager", "批量管理全部服务密钥", "Manage All Service Keys"),
+      help: L3(
+        "set.openKeyManagerHelp",
+        "可视化配置或通过 JSON 批量导入/导出多引擎密钥，所有密钥均由 Morz 系统钥匙串加密保存，不参与云端同步。",
+        "Visually edit or batch import/export keys as JSON. All keys are stored securely in the OS keychain and never synced."
+      ),
+      action: async () => {
+        try {
+          await actions.openKeyManager?.();
+        } catch (err) {
+          notify4(String(err?.message || err), "error");
+        }
+      }
+    },
+    {
+      key: "openHelp",
+      label: L3("set.openHelp", "新手指南与帮助", "Help & Quick Start"),
+      type: "button",
+      value: L3("btn.openHelp", "打开使用帮助与新手指南", "Open User Guide & Help"),
+      help: L3(
+        "set.openHelpHelp",
+        "查看免密钥开箱用法、PDF/表格/TXT 划词技巧、悬浮图标与修饰键防打扰模式、Ctrl+滚轮调字号与常见问题。",
+        "View free-engine quick start, PDF/table/TXT tips, trigger modes, Ctrl+Wheel font zoom, and FAQ."
+      ),
+      action: async () => {
+        try {
+          await (actions.openHelp || actions.onOpenHelp)?.();
+        } catch (err) {
+          notify4(String(err?.message || err), "error");
+        }
+      }
+    },
+    {
+      key: "supportAuthor",
+      label: L3("set.supportAuthor", "支持墨译 (InkTrans)", "Support InkTrans"),
+      type: "button",
+      value: L3("btn.supportAuthor", "支持与赞助 ☕", "Support & Sponsor ☕"),
+      help: L3(
+        "set.supportAuthorHelp",
+        "墨译完全免费开源、纯本地运行且无广告，欢迎请作者喝杯咖啡或给项目点个 Star。",
+        "InkTrans is free, open-source, local-only, and ad-free. Buy the author a coffee or star the repo."
+      ),
+      action: async () => {
+        try {
+          await (actions.openSupport || actions.onOpenSupport)?.();
+        } catch (err) {
+          notify4(String(err?.message || err), "error");
+        }
+      }
+    },
+    ...hiddenSecretFields
+  ];
+}
+
+// src/core/runtime.js
+var runtime_exports = {};
+__export(runtime_exports, {
+  createRuntime: () => createRuntime
 });
 
 // src/services/index.js
@@ -5573,7 +7371,7 @@ __export(services_exports, {
   DICT_SERVICES: () => DICT_SERVICES2,
   FREE_SERVICES: () => FREE_SERVICES,
   GLOBAL_CLOUD_SERVICES: () => GLOBAL_CLOUD_SERVICES,
-  LLM_PROMPT_PRESETS: () => LLM_PROMPT_PRESETS,
+  LLM_PROMPT_PRESETS: () => LLM_PROMPT_PRESETS2,
   LLM_SERVICES: () => LLM_SERVICES,
   SELFHOSTED_SERVICES: () => SELFHOSTED_SERVICES,
   SENTENCE_SERVICES: () => SENTENCE_SERVICES,
@@ -7381,7 +9179,7 @@ var YOUDAO_ERROR_CODES = {
   "411": "访问频率受限，请稍后再试 (Rate limit exceeded)",
   "412": "长请求过于频繁，请稍后再试 (Long request rate limit exceeded)"
 };
-var YOUDAO_DOMAINS = ["general", "computers", "medicine", "finance", "game"];
+var YOUDAO_DOMAINS2 = ["general", "computers", "medicine", "finance", "game"];
 function youdaoTruncate(q) {
   const s = String(q ?? "");
   if (s.length <= 20) return s;
@@ -7442,7 +9240,7 @@ var youdaozhiyunService = {
     const to = mapYoudaoLang(envTo ?? req.to, "to");
     if (!to) throw new Error(`有道智云不支持目标语言: ${req.to}`);
     const domainRaw = String(req.settings?.youdaozhiyunDomain ?? "general").trim();
-    const domain = YOUDAO_DOMAINS.includes(domainRaw) ? domainRaw : "general";
+    const domain = YOUDAO_DOMAINS2.includes(domainRaw) ? domainRaw : "general";
     const c = await resolveCrypto(env?.crypto);
     const chunks = splitIntoChunks(text, 4500, env);
     const translatedChunks = [];
@@ -7838,7 +9636,7 @@ var BAIDU_ERROR_CODES = {
   "58003": "当前 IP 已被封禁 (IP banned)",
   "90107": "认证未通过或未生效 (Authentication not active)"
 };
-var BAIDU_FIELD_DOMAINS = [
+var BAIDU_FIELD_DOMAINS2 = [
   "it",
   "finance",
   "machinery",
@@ -7970,8 +9768,8 @@ var baidufieldService = {
   nameEn: "Baidu Field",
   needsSecret: true,
   secretPlaceholder: "appid#key#domain",
-  secretHelpZh: `格式：appid#key#domain（或在设置中选定领域后填 appid#key）。支持领域：${BAIDU_FIELD_DOMAINS.join("/")}`,
-  secretHelpEn: `Format: appid#key#domain (or appid#key with domain in settings). Domains: ${BAIDU_FIELD_DOMAINS.join("/")}`,
+  secretHelpZh: `格式：appid#key#domain（或在设置中选定领域后填 appid#key）。支持领域：${BAIDU_FIELD_DOMAINS2.join("/")}`,
+  secretHelpEn: `Format: appid#key#domain (or appid#key with domain in settings). Domains: ${BAIDU_FIELD_DOMAINS2.join("/")}`,
   validateSecret(secret, settings) {
     const parts = splitSecret(secret);
     if (parts.length < 2 || parts.length > 3 || !parts[0] || !parts[1]) {
@@ -7979,10 +9777,10 @@ var baidufieldService = {
     }
     const domain = parts[2] || String(settings?.baidufieldDomain ?? "").trim();
     if (!domain) {
-      return { valid: false, reason: `缺少垂直领域 domain，可选：${BAIDU_FIELD_DOMAINS.join(", ")}` };
+      return { valid: false, reason: `缺少垂直领域 domain，可选：${BAIDU_FIELD_DOMAINS2.join(", ")}` };
     }
-    if (!BAIDU_FIELD_DOMAINS.includes(domain)) {
-      return { valid: false, reason: `无效的领域 "${domain}"，可选：${BAIDU_FIELD_DOMAINS.join(", ")}` };
+    if (!BAIDU_FIELD_DOMAINS2.includes(domain)) {
+      return { valid: false, reason: `无效的领域 "${domain}"，可选：${BAIDU_FIELD_DOMAINS2.join(", ")}` };
     }
     return { valid: true };
   },
@@ -9209,7 +11007,7 @@ function queryEnvMapLang2(env, serviceId, code, role) {
 var DEEPL_FREE_ENDPOINT = "https://api-free.deepl.com/v2/translate";
 var DEEPL_PRO_ENDPOINT = "https://api.deepl.com/v2/translate";
 var DEEPL_PRO_DP_ENDPOINT = "https://api.deepl-pro.com/v2/translate";
-var DEEPL_FORMALITIES = ["default", "more", "less", "prefer_more", "prefer_less"];
+var DEEPL_FORMALITIES2 = ["default", "more", "less", "prefer_more", "prefer_less"];
 var DEEPL_SOURCE_LANGS2 = /* @__PURE__ */ new Set([
   "AR",
   "BG",
@@ -9384,7 +11182,7 @@ async function translateDeepL({ serviceId, isFree, req, env }) {
     endpoint = resolveDeepLProEndpoint(authKey, req.settings);
   }
   const formalityRaw = String(req.settings?.deeplFormality ?? "").trim();
-  const formality = formalityRaw && formalityRaw !== "default" && DEEPL_FORMALITIES.includes(formalityRaw) ? formalityRaw : "";
+  const formality = formalityRaw && formalityRaw !== "default" && DEEPL_FORMALITIES2.includes(formalityRaw) ? formalityRaw : "";
   const invokeBatch = async (textArray) => {
     assertNotAborted2(req.signal);
     const bodyObj = {
@@ -9835,13 +11633,13 @@ var GLOBAL_CLOUD_SERVICES = [
 ];
 
 // src/services/llm.js
-var LLM_PROMPT_PRESETS = {
+var LLM_PROMPT_PRESETS2 = {
   academic: "As an academic expert with specialized knowledge in various fields, please provide a proficient and precise translation from ${langFrom} to ${langTo} of the academic text enclosed in 🔤. Preserve technical terminology, mathematical notation, Markdown formatting, and scholarly tone accurately. The text is as follows: 🔤 ${sourceText} 🔤 Please provide only the translated result without any additional explanation and remove 🔤.",
   general: "Translate the following text from ${langFrom} to ${langTo} in a natural, fluent, and idiomatic style while preserving the original meaning and formatting. The text is as follows: 🔤 ${sourceText} 🔤 Output only the translated result without any additional explanation and remove 🔤.",
   literal: "Provide a faithful, close, literal translation from ${langFrom} to ${langTo} of the text below, preserving sentence structure, technical terms, and formatting as closely as possible. The text is as follows: 🔤 ${sourceText} 🔤 Output only the translated result without any additional explanation and remove 🔤.",
   polish: "Translate and polish the following text from ${langFrom} to ${langTo} into publication-ready, idiomatic academic prose with improved clarity, conciseness, and flow while keeping the exact meaning intact. The text is as follows: 🔤 ${sourceText} 🔤 Output only the polished translation without any additional explanation and remove 🔤."
 };
-var DEFAULT_LLM_PROMPT = LLM_PROMPT_PRESETS.academic;
+var DEFAULT_LLM_PROMPT = LLM_PROMPT_PRESETS2.academic;
 var PROTECTED_BODY_KEYS = /* @__PURE__ */ new Set([
   "model",
   "messages",
@@ -10441,8 +12239,8 @@ function resolvePromptTemplate(settings, serviceId, req) {
   const presetKey = String(
     pickLlmSetting(settings, serviceId, "promptPreset", "", ["llmPromptPreset"]) || ""
   ).trim().toLowerCase();
-  if (presetKey && presetKey !== "custom" && LLM_PROMPT_PRESETS[presetKey]) {
-    return LLM_PROMPT_PRESETS[presetKey];
+  if (presetKey && presetKey !== "custom" && LLM_PROMPT_PRESETS2[presetKey]) {
+    return LLM_PROMPT_PRESETS2[presetKey];
   }
   const globalPrompt = settings.llmPrompt || settings.prompt;
   if (typeof globalPrompt === "string" && globalPrompt.trim()) {
@@ -12039,7 +13837,7 @@ var DICT_SERVICES = [
 ];
 
 // src/services/index.js
-var SECRET_KEY_PREFIX = "secret_";
+var SECRET_KEY_PREFIX2 = "secret_";
 var LEGACY_SECRET_KEYS = {
   deeplfree: "deeplKey",
   deeplpro: "deeplKey",
@@ -12095,7 +13893,7 @@ function getService(id) {
 }
 function getSecretForService(serviceId, settings) {
   if (!serviceId || !settings || typeof settings !== "object") return "";
-  const primary = settings[`${SECRET_KEY_PREFIX}${serviceId}`];
+  const primary = settings[`${SECRET_KEY_PREFIX2}${serviceId}`];
   if (typeof primary === "string" && primary.trim()) {
     return primary.trim();
   }
@@ -12283,1999 +14081,7 @@ async function executeService(serviceId, req = {}, env = {}) {
   return await svc.translate(serviceReq, serviceEnv);
 }
 
-// src/ui/overlay.js
-var overlay_exports = {};
-__export(overlay_exports, {
-  BASE_DIALOG_Z_INDEX: () => BASE_DIALOG_Z_INDEX,
-  MAX_DIALOG_Z_INDEX: () => MAX_DIALOG_Z_INDEX,
-  NUDGE_LAYER_Z_INDEX: () => NUDGE_LAYER_Z_INDEX,
-  POPUP_Z_INDEX: () => POPUP_Z_INDEX,
-  TOAST_LAYER_Z_INDEX: () => TOAST_LAYER_Z_INDEX,
-  TRIGGER_BADGE_Z_INDEX: () => TRIGGER_BADGE_Z_INDEX,
-  allocateDialogZIndex: () => allocateDialogZIndex,
-  bringLayerToFront: () => bringLayerToFront,
-  disposeOverlays: () => disposeOverlays,
-  hasHighOverlayOpen: () => hasHighOverlayOpen,
-  notifyPlugin: () => notifyPlugin
-});
-var POPUP_Z_INDEX = 70;
-var TRIGGER_BADGE_Z_INDEX = 68;
-var BASE_DIALOG_Z_INDEX = 10100;
-var MAX_DIALOG_Z_INDEX = 10280;
-var TOAST_LAYER_Z_INDEX = 10300;
-var NUDGE_LAYER_Z_INDEX = 10090;
-var nextDialogZ = BASE_DIALOG_Z_INDEX;
-var toastLayerEl = null;
-var activeToastTimers = /* @__PURE__ */ new Set();
-function isElementVisible(node) {
-  if (!node || node.hidden) return false;
-  if (node.classList?.contains("is-hidden")) return false;
-  try {
-    const st = globalThis.getComputedStyle?.(node);
-    if (st && (st.display === "none" || st.visibility === "hidden" || st.opacity === "0")) {
-      return false;
-    }
-  } catch {
-  }
-  return true;
-}
-function allocateDialogZIndex() {
-  if (nextDialogZ >= MAX_DIALOG_Z_INDEX) {
-    nextDialogZ = BASE_DIALOG_Z_INDEX;
-  }
-  return nextDialogZ++;
-}
-function bringLayerToFront(layerEl) {
-  if (!layerEl || !layerEl.style) return BASE_DIALOG_Z_INDEX;
-  const z = allocateDialogZIndex();
-  layerEl.style.zIndex = String(z);
-  return z;
-}
-function hasHighOverlayOpen() {
-  if (typeof document === "undefined" || !document.body) return false;
-  try {
-    const nodes = document.querySelectorAll(
-      ".modal-backdrop, .modal, .mzt-dialog-card, .mzt-dialog-layer .mzt-dialog-card"
-    );
-    for (const node of nodes) {
-      if (isElementVisible(node)) return true;
-    }
-  } catch {
-  }
-  return false;
-}
-function ensureToastLayer() {
-  if (typeof document === "undefined" || !document.body) return null;
-  if (toastLayerEl && toastLayerEl.isConnected) {
-    return toastLayerEl;
-  }
-  const existing = document.body.querySelector('.mzt-toast-layer[data-plugin="morz-translate"]');
-  if (existing) {
-    toastLayerEl = existing;
-    return toastLayerEl;
-  }
-  const layer = document.createElement("div");
-  layer.className = "mzt-toast-layer";
-  layer.dataset.plugin = "morz-translate";
-  layer.dataset.morzOverlay = "true";
-  layer.setAttribute("role", "status");
-  layer.setAttribute("aria-live", "polite");
-  layer.style.zIndex = String(TOAST_LAYER_Z_INDEX);
-  document.body.appendChild(layer);
-  toastLayerEl = layer;
-  return layer;
-}
-function showTopLayerToast(message, { kind = "info", timeout } = {}) {
-  const layer = ensureToastLayer();
-  if (!layer) return null;
-  const ms = typeof timeout === "number" && Number.isFinite(timeout) ? timeout : kind === "error" ? 5200 : 3200;
-  while (layer.children.length >= 4) {
-    layer.firstElementChild?.remove();
-  }
-  const item = document.createElement("div");
-  item.className = `mzt-toast mzt-toast-${kind || "info"}`;
-  const dot = document.createElement("span");
-  dot.className = "mzt-toast-dot";
-  dot.setAttribute("aria-hidden", "true");
-  const textEl = document.createElement("span");
-  textEl.className = "mzt-toast-msg";
-  textEl.textContent = String(message || "");
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "mzt-toast-close";
-  closeBtn.setAttribute("aria-label", "Close");
-  closeBtn.textContent = "×";
-  let dismissed = false;
-  let timerId = null;
-  const dismiss = () => {
-    if (dismissed) return;
-    dismissed = true;
-    if (timerId !== null) {
-      clearTimeout(timerId);
-      activeToastTimers.delete(timerId);
-      timerId = null;
-    }
-    item.remove();
-    if (layer.children.length === 0 && toastLayerEl === layer) {
-      layer.remove();
-      toastLayerEl = null;
-    }
-  };
-  closeBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    dismiss();
-  });
-  item.append(dot, textEl, closeBtn);
-  layer.appendChild(item);
-  if (ms > 0) {
-    timerId = setTimeout(dismiss, ms);
-    activeToastTimers.add(timerId);
-  }
-  return { dismiss, element: item };
-}
-function notifyPlugin(ctx, msg, kindOrOpts = "info", timeoutArg) {
-  const text = String(msg || "").trim();
-  if (!text) return null;
-  let kind = "info";
-  let timeout;
-  let forceTopLayer = false;
-  if (kindOrOpts && typeof kindOrOpts === "object") {
-    kind = kindOrOpts.kind || "info";
-    timeout = kindOrOpts.timeout;
-    forceTopLayer = Boolean(kindOrOpts.forceTopLayer);
-  } else {
-    kind = String(kindOrOpts || "info");
-    timeout = timeoutArg;
-  }
-  const effTimeout = typeof timeout === "number" && Number.isFinite(timeout) ? timeout : kind === "error" ? 5200 : 3200;
-  const overlayOpen = forceTopLayer || hasHighOverlayOpen();
-  if (overlayOpen && typeof document !== "undefined" && document.body) {
-    const handle = showTopLayerToast(text, { kind, timeout: effTimeout });
-    const hasRealHostToast = Boolean(document.body.querySelector(".toast-host"));
-    const hasHostModal = Boolean(document.body.querySelector(".modal-backdrop"));
-    if (!hasRealHostToast && !hasHostModal) {
-      try {
-        ctx?.ui?.notice?.(text, { kind, timeout: effTimeout });
-      } catch {
-      }
-    }
-    return handle;
-  }
-  try {
-    ctx?.ui?.notice?.(text, { kind, timeout: effTimeout });
-    return null;
-  } catch {
-    if (typeof document !== "undefined" && document.body) {
-      return showTopLayerToast(text, { kind, timeout: effTimeout });
-    }
-    return null;
-  }
-}
-function disposeOverlays() {
-  for (const id of [...activeToastTimers]) {
-    try {
-      clearTimeout(id);
-    } catch {
-    }
-  }
-  activeToastTimers.clear();
-  if (toastLayerEl) {
-    try {
-      toastLayerEl.remove();
-    } catch {
-    }
-    toastLayerEl = null;
-  }
-  if (typeof document !== "undefined" && document.body) {
-    try {
-      document.body.querySelectorAll('.mzt-toast-layer[data-plugin="morz-translate"], .mzt-toast-layer').forEach((n) => n.remove());
-    } catch {
-    }
-  }
-  nextDialogZ = BASE_DIALOG_Z_INDEX;
-}
-
-// src/core/settings.js
-var SECRET_KEY_PREFIX2 = "secret_";
-var SECRET_SERVICE_IDS = [
-  // 可选密钥 / 反代 URL（免密组 & 外部配置组）
-  "google",
-  "googleapi",
-  "deeplcustom",
-  "libretranslate",
-  "mtranserver",
-  // 国内云服务（需密钥）
-  "aliyun",
-  "baidu",
-  "baidufield",
-  "caiyun",
-  "huoshan",
-  "niutranspro",
-  "qwenmt",
-  "tencent",
-  "xftrans",
-  "youdaozhiyun",
-  "youdaozhiyunllm",
-  // 国际云服务（需密钥）
-  "deeplfree",
-  "deeplpro",
-  "microsoft",
-  "openl",
-  "wordstalk",
-  // LLM 引擎家族
-  "chatgpt",
-  "azuregpt",
-  "claude",
-  "gemini",
-  "customgpt1",
-  "customgpt2",
-  "customgpt3",
-  // LLM 智能词典（可选独立密钥，留空复用指定 LLM）
-  "llmdict"
-];
-var SECRET_KEYS = SECRET_SERVICE_IDS.map((id) => `${SECRET_KEY_PREFIX2}${id}`);
-var NOTE_INSERT_MODES = ["append", "blockquote", "callout", "replace", "custom"];
-var SELECTION_TRIGGER_MODES = ["auto", "icon", "modifier", "manual"];
-var TRIGGER_ICON_BEHAVIORS = ["hover", "click"];
-var TRIGGER_MODIFIERS = ["alt", "ctrl", "shift"];
-var LINE_HEIGHT_OPTIONS = ["1.2", "1.35", "1.5", "1.65", "1.8", "2.0"];
-var LLM_PROMPT_PRESETS2 = {
-  academic: "As an academic expert with specialized knowledge in various fields, please provide a proficient and precise translation from ${langFrom} to ${langTo} of the academic text enclosed in 🔤. Preserve technical terminology, mathematical notation, Markdown formatting, and scholarly tone accurately. The text is as follows: 🔤 ${sourceText} 🔤 Please provide only the translated result without any additional explanation and remove 🔤.",
-  general: "Translate the following text from ${langFrom} to ${langTo} in a natural, fluent, and idiomatic style while preserving the original meaning and formatting. The text is as follows: 🔤 ${sourceText} 🔤 Output only the translated result without any additional explanation and remove 🔤.",
-  literal: "Provide a faithful, close, literal translation from ${langFrom} to ${langTo} of the text below, preserving sentence structure, technical terms, and formatting as closely as possible. The text is as follows: 🔤 ${sourceText} 🔤 Output only the translated result without any additional explanation and remove 🔤.",
-  polish: "Translate and polish the following text from ${langFrom} to ${langTo} into publication-ready, idiomatic academic prose with improved clarity, conciseness, and flow while keeping the exact meaning intact. The text is as follows: 🔤 ${sourceText} 🔤 Output only the polished translation without any additional explanation and remove 🔤.",
-  custom: ""
-};
-var TENCENT_REGIONS = [
-  ["ap-shanghai", "上海 (ap-shanghai)"],
-  ["ap-beijing", "北京 (ap-beijing)"],
-  ["ap-guangzhou", "广州 (ap-guangzhou)"],
-  ["ap-chengdu", "成都 (ap-chengdu)"],
-  ["ap-chongqing", "重庆 (ap-chongqing)"],
-  ["ap-hongkong", "中国香港 (ap-hongkong)"],
-  ["ap-shanghai-fsi", "上海金融 (ap-shanghai-fsi)"],
-  ["ap-shenzhen-fsi", "深圳金融 (ap-shenzhen-fsi)"],
-  ["ap-singapore", "新加坡 (ap-singapore)"],
-  ["ap-tokyo", "东京 (ap-tokyo)"],
-  ["ap-seoul", "首尔 (ap-seoul)"],
-  ["ap-bangkok", "曼谷 (ap-bangkok)"],
-  ["eu-frankfurt", "法兰克福 (eu-frankfurt)"],
-  ["na-ashburn", "弗吉尼亚 (na-ashburn)"],
-  ["na-siliconvalley", "硅谷 (na-siliconvalley)"]
-];
-var BAIDU_FIELD_DOMAINS2 = [
-  ["academic", "学术论文 (academic)", "Academic"],
-  ["it", "信息技术 (it)", "IT / Computing"],
-  ["finance", "金融财经 (finance)", "Finance"],
-  ["senimed", "生物医药 (senimed)", "Biomedicine"],
-  ["machinery", "机械制造 (machinery)", "Machinery"],
-  ["aerospace", "航空航天 (aerospace)", "Aerospace"],
-  ["law", "法律法规 (law)", "Law"],
-  ["contract", "合同文本 (contract)", "Contract"],
-  ["news", "新闻资讯 (news)", "News"],
-  ["wiki", "人文社科 (wiki)", "Humanities"],
-  ["novel", "网络文学 (novel)", "Fiction"]
-];
-var YOUDAO_DOMAINS2 = [
-  ["general", "通用 (general)", "General"],
-  ["computers", "计算机 (computers)", "Computers"],
-  ["medicine", "医学 (medicine)", "Medicine"],
-  ["finance", "金融经济 (finance)", "Finance"],
-  ["game", "游戏 (game)", "Gaming"]
-];
-var DEEPL_FORMALITIES2 = [
-  ["default", "默认 (default)", "Default"],
-  ["more", "正式 (more)", "More formal"],
-  ["less", "口语 (less)", "Less formal"],
-  ["prefer_more", "优先正式 (prefer_more)", "Prefer more formal"],
-  ["prefer_less", "优先口语 (prefer_less)", "Prefer less formal"]
-];
-var THINKING_LEVELS = [
-  ["default", "默认（不传参数）", "Default (omit)"],
-  ["off", "关闭思考", "Off"],
-  ["low", "低 (low)", "Low"],
-  ["medium", "中 (medium)", "Medium"],
-  ["high", "高 (high)", "High"]
-];
-var FALLBACK_SERVICE_CATALOG = [
-  ["bing", "sentence", "必应", "Bing", 0],
-  ["cnki", "sentence", "CNKI 学术", "CNKI", 0],
-  ["deeplx", "sentence", "DeepLX", "DeepLX", 0],
-  ["google", "sentence", "Google", "Google", 0],
-  ["googleapi", "sentence", "Google (API)", "Google (API)", 0],
-  ["haici", "sentence", "海词", "Haici", 0],
-  ["huoshanweb", "sentence", "火山网页版", "Volcengine Web", 0],
-  ["iciba", "sentence", "金山词霸", "iCIBA", 0],
-  ["mymemory", "sentence", "MyMemory", "MyMemory", 0],
-  ["tencenttransmart", "sentence", "腾讯 TranSmart", "Tencent Transmart", 0],
-  ["youdao", "sentence", "有道免费", "Youdao Free", 0],
-  ["deeplcustom", "sentence", "DeepLX (API)📍", "DeepLX (API)📍", 1],
-  ["libretranslate", "sentence", "LibreTranslate📍", "LibreTranslate📍", 1],
-  ["mtranserver", "sentence", "MTranServer📍", "MTranServer📍", 1],
-  ["nllb", "sentence", "NLLB📍", "NLLB📍", 1],
-  ["pot", "sentence", "Pot📍", "Pot📍", 1],
-  ["aliyun", "sentence", "阿里云🗝️", "Aliyun🗝️", 2],
-  ["azuregpt", "sentence", "AzureGPT🗝️", "AzureGPT🗝️", 2],
-  ["baidu", "sentence", "百度🗝️", "Baidu🗝️", 2],
-  ["baidufield", "sentence", "百度垂直领域🗝️", "Baidu Field🗝️", 2],
-  ["caiyun", "sentence", "彩云小译🗝️", "Caiyun🗝️", 2],
-  ["chatgpt", "sentence", "ChatGPT🗝️", "ChatGPT🗝️", 2],
-  ["claude", "sentence", "Claude🗝️", "Claude🗝️", 2],
-  ["deeplfree", "sentence", "DeepL (免费)🗝️", "DeepL (Free)🗝️", 2],
-  ["deeplpro", "sentence", "DeepL (Pro)🗝️", "DeepL (Pro)🗝️", 2],
-  ["gemini", "sentence", "Gemini🗝️", "Gemini🗝️", 2],
-  ["huoshan", "sentence", "火山翻译 API🗝️", "Volcengine API🗝️", 2],
-  ["microsoft", "sentence", "微软翻译🗝️", "Microsoft🗝️", 2],
-  ["niutranspro", "sentence", "小牛翻译🗝️", "NiuTrans🗝️", 2],
-  ["openl", "sentence", "OpenL🗝️", "OpenL🗝️", 2],
-  ["qwenmt", "sentence", "Qwen-MT🗝️", "Qwen-MT🗝️", 2],
-  ["tencent", "sentence", "腾讯云 TMT🗝️", "Tencent TMT🗝️", 2],
-  ["wordstalk", "sentence", "WordsTalk 学术🗝️", "WordsTalk Academic🗝️", 2],
-  ["xftrans", "sentence", "讯飞翻译🗝️", "iFlytek🗝️", 2],
-  ["youdaozhiyun", "sentence", "有道智云🗝️", "Youdao Zhiyun🗝️", 2],
-  ["youdaozhiyunllm", "sentence", "有道子曰大模型🗝️", "Youdao LLM🗝️", 2],
-  ["customgpt1", "sentence", "自定义 GPT 1🗝️", "Custom GPT 1🗝️", 3],
-  ["customgpt2", "sentence", "自定义 GPT 2🗝️", "Custom GPT 2🗝️", 3],
-  ["customgpt3", "sentence", "自定义 GPT 3🗝️", "Custom GPT 3🗝️", 3],
-  ["bingdict", "word", "必应词典🔊", "Bing Dict🔊", 0],
-  ["cambridgedict", "word", "剑桥词典🔊", "Cambridge Dict🔊", 0],
-  ["collinsdict", "word", "科林斯词典🔊", "Collins Dict🔊", 0],
-  ["freedictionaryapi", "word", "Free Dictionary🔊", "Free Dictionary🔊", 0],
-  ["gramotadict", "word", "Gramota.ru", "Gramota.ru", 0],
-  ["haicidict", "word", "海词词典🔊", "Haici Dict🔊", 0],
-  ["llmdict", "word", "LLM 智能词典🗝️", "LLM Dict🗝️", 2],
-  ["webliodict", "word", "Weblio 词典", "Weblio Dict", 0],
-  ["youdaodict", "word", "有道词典🔊", "Youdao Dict🔊", 0]
-];
-var DEFAULT_SECRET_MAP = Object.fromEntries(SECRET_KEYS.map((k) => [k, ""]));
-var DEFAULT_SETTINGS = Object.freeze({
-  // ── 通用 ──
-  autoTranslate: true,
-  enablePopup: true,
-  selectionTriggerMode: "auto",
-  triggerIconBehavior: "hover",
-  triggerModifier: "alt",
-  hidePopupTextarea: false,
-  enableDict: true,
-  dictProgressiveDisclosure: true,
-  showPlayBtn: true,
-  autoPlay: false,
-  enableNote: true,
-  noteInsertMode: "append",
-  noteTemplate: "\n> {{result}}\n",
-  protectMarkdown: true,
-  mergeLineBreaks: true,
-  enablePdfAdapter: true,
-  concatKey: true,
-  attachDocContext: false,
-  llmStream: true,
-  sponsorReminder: true,
-  // ── 服务 ──
-  translateService: "bing",
-  dictService: "youdaodict",
-  sourceLanguage: "auto",
-  targetLanguage: "zh-Hans",
-  secondTargetLanguage: "en",
-  fallbackServices: ["huoshanweb", "googleapi", "mymemory"],
-  disabledServices: [],
-  hideUnconfiguredServices: true,
-  configService: "chatgpt",
-  // ── 服务专属参数 ──
-  // Google 反代
-  googleEndpoint: "",
-  googleapiEndpoint: "",
-  // CNKI
-  cnkiRegex: "(查看名企职位.+?https://dict\\.cnki\\.net[a-zA-Z./]+\\.html?)",
-  cnkiUseSplit: true,
-  // MyMemory
-  mymemoryEmail: "",
-  // DeepLX / Self-hosted
-  deeplxEndpoint: "https://www2.deepl.com/jsonrpc",
-  deeplcustomEndpoint: "",
-  libretranslateEndpoint: "http://localhost:5000",
-  mtranserverEndpoint: "http://localhost:8989/translate",
-  mtranserverV3: false,
-  nllbMode: "nllb-api",
-  nllbApiEndpoint: "http://localhost:7860",
-  nllbServeEndpoint: "http://localhost:6060",
-  potPort: 60828,
-  // 国内云
-  youdaozhiyunDomain: "general",
-  youdaozhiyunllmModel: "0",
-  youdaozhiyunllmEndpoint: "https://openapi.youdao.com/proxy/http/llm-trans",
-  youdaozhiyunllmPrompt: "",
-  baidufieldDomain: "academic",
-  tencentRegion: "ap-shanghai",
-  tencentProjectId: "0",
-  tencentTermRepoIDList: "",
-  tencentSentRepoIDList: "",
-  aliyunAction: "TranslateGeneral",
-  aliyunScene: "general",
-  qwenmtEndpoint: "https://dashscope.aliyuncs.com/compatible-mode",
-  qwenmtModel: "qwen-mt-plus",
-  qwenmtDomains: "",
-  niutransEndpoint: "https://api.niutrans.com/NiuTransServer/translation",
-  niutransDictNo: "",
-  niutransMemoryNo: "",
-  xftransEngine: "xftrans",
-  // 国际云
-  deeplFormality: "default",
-  deeplProEndpoint: "https://api.deepl.com/v2/translate",
-  microsoftRegion: "",
-  // ChatGPT
-  chatgptEndpoint: "https://api.openai.com/v1/chat/completions",
-  chatgptModel: "gpt-4o-mini",
-  chatgptTemperature: "0.3",
-  chatgptThinkingLevel: "default",
-  chatgptPromptPreset: "academic",
-  chatgptPrompt: "",
-  chatgptCustomParams: "",
-  chatgptCustomHeaders: "",
-  // AzureGPT
-  azuregptEndpoint: "",
-  azuregptModel: "",
-  azuregptApiVersion: "2024-06-01",
-  azuregptTemperature: "0.3",
-  azuregptThinkingLevel: "default",
-  azuregptPromptPreset: "academic",
-  azuregptPrompt: "",
-  azuregptCustomParams: "",
-  azuregptCustomHeaders: "",
-  // Claude
-  claudeEndpoint: "https://api.anthropic.com/v1/messages",
-  claudeModel: "claude-3-7-sonnet-20250219",
-  claudeTemperature: "0.3",
-  claudeMaxTokens: 4096,
-  claudeThinkingLevel: "default",
-  claudePromptPreset: "academic",
-  claudePrompt: "",
-  claudeCustomParams: "",
-  claudeCustomHeaders: "",
-  // Gemini
-  geminiEndpoint: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite",
-  geminiTemperature: "0.3",
-  geminiThinkingLevel: "default",
-  geminiPromptPreset: "academic",
-  geminiPrompt: "",
-  geminiCustomParams: "",
-  geminiCustomHeaders: "",
-  // CustomGPT 1-3
-  customgpt1Name: "",
-  customgpt1ApiFormat: "openai",
-  customgpt1Endpoint: "",
-  customgpt1Model: "",
-  customgpt1Temperature: "0.3",
-  customgpt1ThinkingLevel: "default",
-  customgpt1PromptPreset: "academic",
-  customgpt1Prompt: "",
-  customgpt1CustomParams: "",
-  customgpt1CustomHeaders: "",
-  customgpt2Name: "",
-  customgpt2ApiFormat: "openai",
-  customgpt2Endpoint: "",
-  customgpt2Model: "",
-  customgpt2Temperature: "0.3",
-  customgpt2ThinkingLevel: "default",
-  customgpt2PromptPreset: "academic",
-  customgpt2Prompt: "",
-  customgpt2CustomParams: "",
-  customgpt2CustomHeaders: "",
-  customgpt3Name: "",
-  customgpt3ApiFormat: "openai",
-  customgpt3Endpoint: "",
-  customgpt3Model: "",
-  customgpt3Temperature: "0.3",
-  customgpt3ThinkingLevel: "default",
-  customgpt3PromptPreset: "academic",
-  customgpt3Prompt: "",
-  customgpt3CustomParams: "",
-  customgpt3CustomHeaders: "",
-  // LLM Dict
-  llmdictService: "",
-  // ── 界面 ──
-  fontSize: 13,
-  lineHeight: "1.5",
-  reverseOrder: false,
-  showSidebarRaw: true,
-  showSidebarEngine: true,
-  showSidebarLanguage: true,
-  showSidebarSettings: true,
-  showSidebarConcat: true,
-  showSidebarCopy: true,
-  keepPopupSize: false,
-  // ── 高级 ──
-  stripEmptyLines: false,
-  disabledLanguages: "zh,zh-CN,zh-Hans,中文",
-  resultRegex: "",
-  splitChar: "🔤",
-  extraServices: ["bing", "huoshanweb"],
-  cacheSize: 300,
-  historySize: 200,
-  hotkeyTranslate: "",
-  hotkeyPanel: "",
-  hotkeyStandalone: "",
-  // ── 全部密钥字段 ──
-  ...DEFAULT_SECRET_MAP
-});
-function detectIsDesktop(ctx) {
-  if (ctx && typeof ctx.isDesktop === "boolean") return ctx.isDesktop;
-  if (ctx && typeof ctx.platform === "string") {
-    const p = ctx.platform.toLowerCase();
-    if (p === "desktop" || p === "tauri" || p === "windows" || p === "macos" || p === "linux") return true;
-    if (p === "web" || p === "pwa" || p === "mobile" || p === "android" || p === "ios") return false;
-  }
-  if (typeof globalThis.window !== "undefined") {
-    const win = globalThis.window;
-    if (win.__TAURI__ || win.__TAURI_INTERNALS__ || win.__TAURI_IPC__) return true;
-    const loc = win.location;
-    if (loc) {
-      if (loc.protocol === "tauri:" || loc.hostname === "tauri.localhost") return true;
-      if (loc.protocol === "http:" || loc.protocol === "https:") return false;
-    }
-  }
-  try {
-    if (ctx && "tools" in ctx && ctx.tools !== void 0) return true;
-  } catch {
-  }
-  return true;
-}
-function resolveUiLang(ctx) {
-  try {
-    const lang = ctx?.i18n?.language?.();
-    if (typeof lang === "string" && lang.trim()) return lang.trim().toLowerCase();
-  } catch {
-  }
-  if (typeof navigator !== "undefined" && typeof navigator.language === "string") {
-    return navigator.language.toLowerCase();
-  }
-  return "zh";
-}
-function computeContextualDefaults(ctx) {
-  const isDesktop = detectIsDesktop(ctx);
-  const uiLang = resolveUiLang(ctx);
-  const isZh = uiLang.startsWith("zh");
-  return {
-    ...DEFAULT_SETTINGS,
-    dictService: isDesktop ? "youdaodict" : "freedictionaryapi",
-    targetLanguage: isZh ? "zh-Hans" : "en",
-    secondTargetLanguage: isZh ? "en" : "zh-Hans",
-    disabledLanguages: isZh ? "zh,zh-CN,zh-Hans,中文" : "",
-    fallbackServices: [...DEFAULT_SETTINGS.fallbackServices],
-    disabledServices: [...DEFAULT_SETTINGS.disabledServices],
-    extraServices: [...DEFAULT_SETTINGS.extraServices]
-  };
-}
-function toStringList(value, fallback = []) {
-  if (Array.isArray(value)) {
-    const seen = /* @__PURE__ */ new Set();
-    const out = [];
-    for (const item of value) {
-      const s = String(item ?? "").trim();
-      if (s && !seen.has(s)) {
-        seen.add(s);
-        out.push(s);
-      }
-    }
-    return out;
-  }
-  if (typeof value === "string") {
-    const seen = /* @__PURE__ */ new Set();
-    const out = [];
-    for (const part of value.split(/[,;，；\s]+/)) {
-      const s = part.trim();
-      if (s && !seen.has(s)) {
-        seen.add(s);
-        out.push(s);
-      }
-    }
-    return out;
-  }
-  return [...fallback];
-}
-function clampInt(val, min, max, fallback) {
-  const n = Number(val);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(n)));
-}
-function normalizeLineHeight(val) {
-  const s = String(val ?? "").trim();
-  if (LINE_HEIGHT_OPTIONS.includes(s)) return s;
-  const n = Number(s);
-  if (Number.isFinite(n) && n >= 1 && n <= 3) {
-    return String(Math.round(n * 100) / 100);
-  }
-  return DEFAULT_SETTINGS.lineHeight;
-}
-function normalizeTemp(val, fallback = "0.3") {
-  const s = String(val ?? "").trim();
-  if (!s) return fallback;
-  const n = Number(s);
-  if (!Number.isFinite(n)) return fallback;
-  const clamped = Math.max(0, Math.min(2, n));
-  return String(Math.round(clamped * 100) / 100);
-}
-function safeNormalizeLang(code, fallback) {
-  const raw = String(code ?? "").trim();
-  if (!raw) return fallback;
-  if (raw.toLowerCase() === "auto") return "auto";
-  try {
-    const norm = typeof normalizeLangCode === "function" ? normalizeLangCode(raw) : raw;
-    return norm || fallback;
-  } catch {
-    return raw || fallback;
-  }
-}
-function applyLegacyMigration(src, target) {
-  if (!src || typeof src !== "object") return;
-  if (!target.secret_deeplfree && !target.secret_deeplpro && typeof src.deeplKey === "string" && src.deeplKey.trim()) {
-    const k = src.deeplKey.trim();
-    if (k.endsWith(":fx") || typeof src.deeplEndpoint === "string" && src.deeplEndpoint.includes("api-free")) {
-      target.secret_deeplfree = k;
-    } else {
-      target.secret_deeplpro = k;
-    }
-  }
-  if (typeof src.deeplEndpoint === "string" && src.deeplEndpoint.trim() && !src.deeplProEndpoint) {
-    const ep = src.deeplEndpoint.trim();
-    if (!ep.includes("api-free.deepl.com")) {
-      target.deeplProEndpoint = ep.endsWith("/v2/translate") ? ep : `${ep.replace(/\/+$/, "")}/v2/translate`;
-    }
-  }
-  if (!target.secret_microsoft && typeof src.microsoftKey === "string" && src.microsoftKey.trim()) {
-    const mk = src.microsoftKey.trim();
-    const mr = typeof src.microsoftRegion === "string" ? src.microsoftRegion.trim() : "";
-    target.secret_microsoft = mr && !mk.includes("#") ? `${mk}#${mr}` : mk;
-  }
-  if (!target.secret_chatgpt && typeof src.openaiKey === "string" && src.openaiKey.trim()) {
-    target.secret_chatgpt = src.openaiKey.trim();
-  }
-  if (!src.chatgptEndpoint && typeof src.openaiEndpoint === "string" && src.openaiEndpoint.trim()) {
-    target.chatgptEndpoint = src.openaiEndpoint.trim();
-  }
-  if (!src.chatgptModel && typeof src.openaiModel === "string" && src.openaiModel.trim()) {
-    target.chatgptModel = src.openaiModel.trim();
-  }
-  if (!src.chatgptPrompt && typeof src.openaiPrompt === "string" && src.openaiPrompt.trim()) {
-    target.chatgptPrompt = src.openaiPrompt.trim();
-    target.chatgptPromptPreset = "custom";
-  }
-  if (!target.secret_baidu && typeof src.baiduKey === "string" && src.baiduKey.trim()) {
-    target.secret_baidu = src.baiduKey.trim();
-  }
-  if (src.noteInsertMode === void 0 && src.noteReplaceRaw === true) {
-    target.noteInsertMode = "replace";
-  }
-  if (src.hideUnconfiguredServices === void 0 && typeof src.showUnconfigured === "boolean") {
-    target.hideUnconfiguredServices = !src.showUnconfigured;
-  }
-}
-function normalizeSettings(raw, ctx) {
-  const src = raw && typeof raw === "object" ? raw : {};
-  const base = computeContextualDefaults(ctx);
-  const out = { ...base };
-  for (const key of Object.keys(DEFAULT_SETTINGS)) {
-    if (src[key] !== void 0 && src[key] !== null) {
-      out[key] = src[key];
-    }
-  }
-  for (const [key, val] of Object.entries(src)) {
-    if (key.startsWith(SECRET_KEY_PREFIX2) && val !== void 0 && val !== null) {
-      out[key] = String(val).trim();
-    }
-  }
-  applyLegacyMigration(src, out);
-  const boolKeys = [
-    "autoTranslate",
-    "enablePopup",
-    "hidePopupTextarea",
-    "enableDict",
-    "dictProgressiveDisclosure",
-    "showPlayBtn",
-    "autoPlay",
-    "enableNote",
-    "protectMarkdown",
-    "mergeLineBreaks",
-    "enablePdfAdapter",
-    "concatKey",
-    "attachDocContext",
-    "llmStream",
-    "sponsorReminder",
-    "hideUnconfiguredServices",
-    "cnkiUseSplit",
-    "mtranserverV3",
-    "reverseOrder",
-    "showSidebarRaw",
-    "showSidebarEngine",
-    "showSidebarLanguage",
-    "showSidebarSettings",
-    "showSidebarConcat",
-    "showSidebarCopy",
-    "keepPopupSize",
-    "stripEmptyLines"
-  ];
-  for (const k of boolKeys) {
-    out[k] = Boolean(out[k]);
-  }
-  out.fontSize = clampInt(out.fontSize, 10, 28, DEFAULT_SETTINGS.fontSize);
-  out.lineHeight = normalizeLineHeight(out.lineHeight);
-  out.cacheSize = clampInt(out.cacheSize, 0, 5e3, DEFAULT_SETTINGS.cacheSize);
-  out.historySize = clampInt(out.historySize, 0, 500, DEFAULT_SETTINGS.historySize);
-  out.potPort = clampInt(out.potPort, 1, 65535, DEFAULT_SETTINGS.potPort);
-  out.claudeMaxTokens = clampInt(out.claudeMaxTokens, 256, 32768, DEFAULT_SETTINGS.claudeMaxTokens);
-  if (!NOTE_INSERT_MODES.includes(out.noteInsertMode)) {
-    out.noteInsertMode = DEFAULT_SETTINGS.noteInsertMode;
-  }
-  if (!SELECTION_TRIGGER_MODES.includes(out.selectionTriggerMode)) {
-    out.selectionTriggerMode = DEFAULT_SETTINGS.selectionTriggerMode;
-  }
-  if (!TRIGGER_ICON_BEHAVIORS.includes(out.triggerIconBehavior)) {
-    out.triggerIconBehavior = DEFAULT_SETTINGS.triggerIconBehavior;
-  }
-  if (!TRIGGER_MODIFIERS.includes(out.triggerModifier)) {
-    out.triggerModifier = DEFAULT_SETTINGS.triggerModifier;
-  }
-  out.sourceLanguage = safeNormalizeLang(out.sourceLanguage, "auto");
-  const normTarget = safeNormalizeLang(out.targetLanguage, base.targetLanguage);
-  out.targetLanguage = normTarget === "auto" ? base.targetLanguage : normTarget;
-  const rawSecond = String(src.secondTargetLanguage !== void 0 ? src.secondTargetLanguage : base.secondTargetLanguage ?? "").trim();
-  if (!rawSecond) {
-    out.secondTargetLanguage = "";
-  } else {
-    const normSecond = safeNormalizeLang(rawSecond, "");
-    out.secondTargetLanguage = normSecond === "auto" ? "" : normSecond;
-  }
-  out.translateService = String(out.translateService || base.translateService).trim() || base.translateService;
-  out.dictService = String(out.dictService || base.dictService).trim() || base.dictService;
-  out.configService = String(out.configService || DEFAULT_SETTINGS.configService).trim() || DEFAULT_SETTINGS.configService;
-  out.fallbackServices = toStringList(
-    src.fallbackServices !== void 0 ? src.fallbackServices : base.fallbackServices,
-    base.fallbackServices
-  );
-  out.disabledServices = toStringList(
-    src.disabledServices !== void 0 ? src.disabledServices : base.disabledServices,
-    base.disabledServices
-  );
-  out.extraServices = toStringList(
-    src.extraServices !== void 0 ? src.extraServices : base.extraServices,
-    base.extraServices
-  );
-  for (const prefix of ["chatgpt", "azuregpt", "claude", "gemini", "customgpt1", "customgpt2", "customgpt3"]) {
-    const tk = `${prefix}Temperature`;
-    if (tk in out) out[tk] = normalizeTemp(out[tk], DEFAULT_SETTINGS[tk]);
-  }
-  for (const n of [1, 2, 3]) {
-    const nk = `customgpt${n}Name`;
-    out[nk] = String(out[nk] ?? "").trim().slice(0, 20);
-    const fk = `customgpt${n}ApiFormat`;
-    if (out[fk] !== "openai" && out[fk] !== "anthropic") {
-      out[fk] = "openai";
-    }
-  }
-  const trimKeys = [
-    "googleEndpoint",
-    "googleapiEndpoint",
-    "mymemoryEmail",
-    "deeplxEndpoint",
-    "deeplcustomEndpoint",
-    "libretranslateEndpoint",
-    "mtranserverEndpoint",
-    "nllbApiEndpoint",
-    "nllbServeEndpoint",
-    "youdaozhiyunllmEndpoint",
-    "tencentProjectId",
-    "tencentTermRepoIDList",
-    "tencentSentRepoIDList",
-    "aliyunScene",
-    "qwenmtEndpoint",
-    "qwenmtModel",
-    "qwenmtDomains",
-    "niutransEndpoint",
-    "niutransDictNo",
-    "niutransMemoryNo",
-    "deeplProEndpoint",
-    "microsoftRegion",
-    "chatgptEndpoint",
-    "chatgptModel",
-    "azuregptEndpoint",
-    "azuregptModel",
-    "azuregptApiVersion",
-    "claudeEndpoint",
-    "claudeModel",
-    "geminiEndpoint",
-    "customgpt1Endpoint",
-    "customgpt1Model",
-    "customgpt2Endpoint",
-    "customgpt2Model",
-    "customgpt3Endpoint",
-    "customgpt3Model",
-    "disabledLanguages",
-    "resultRegex",
-    "hotkeyTranslate",
-    "hotkeyPanel",
-    "hotkeyStandalone"
-  ];
-  for (const k of trimKeys) {
-    out[k] = String(out[k] ?? "").trim();
-  }
-  out.noteTemplate = String(out.noteTemplate ?? DEFAULT_SETTINGS.noteTemplate);
-  out.splitChar = String(out.splitChar ?? DEFAULT_SETTINGS.splitChar);
-  out.cnkiRegex = String(out.cnkiRegex ?? DEFAULT_SETTINGS.cnkiRegex);
-  for (const sk of SECRET_KEYS) {
-    out[sk] = String(out[sk] ?? "").trim();
-  }
-  return out;
-}
-function exportSecretsJson(settings) {
-  const src = settings && typeof settings === "object" ? settings : {};
-  const exported = {};
-  const keys = new Set(SECRET_KEYS);
-  for (const k of Object.keys(src)) {
-    if (k.startsWith(SECRET_KEY_PREFIX2)) keys.add(k);
-  }
-  for (const key of keys) {
-    const val = String(src[key] ?? "").trim();
-    if (val) {
-      const serviceId = key.slice(SECRET_KEY_PREFIX2.length);
-      exported[serviceId] = val;
-    }
-  }
-  return JSON.stringify(exported, null, 2);
-}
-var FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
-function parseSecretsJson(jsonStr) {
-  if (typeof jsonStr !== "string" || !jsonStr.trim()) {
-    throw new Error("Secrets JSON must be a non-empty JSON object");
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(jsonStr);
-  } catch (err) {
-    throw new Error(`Invalid JSON: ${err?.message || String(err)}`);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Secrets JSON must be a plain object mapping service ID to secret");
-  }
-  const patch = /* @__PURE__ */ Object.create(null);
-  for (const [rawKey, rawVal] of Object.entries(parsed)) {
-    const trimmedKey = String(rawKey || "").trim();
-    if (!trimmedKey || FORBIDDEN_KEYS.has(trimmedKey)) continue;
-    const serviceId = trimmedKey.startsWith(SECRET_KEY_PREFIX2) ? trimmedKey.slice(SECRET_KEY_PREFIX2.length) : trimmedKey;
-    if (!serviceId || FORBIDDEN_KEYS.has(serviceId) || !/^[a-z0-9][a-z0-9_-]*$/i.test(serviceId)) {
-      throw new Error(`Invalid service ID in secrets JSON: "${rawKey}"`);
-    }
-    if (rawVal !== null && rawVal !== void 0 && typeof rawVal !== "string") {
-      throw new Error(`Secret value for "${serviceId}" must be a string`);
-    }
-    patch[`${SECRET_KEY_PREFIX2}${serviceId}`] = rawVal == null ? "" : rawVal.trim();
-  }
-  return { ...patch };
-}
-async function hydrateDefaultSettings(ctx) {
-  let stored = {};
-  try {
-    stored = await ctx?.settings?.get?.() || {};
-  } catch {
-    stored = {};
-  }
-  const normalized = normalizeSettings(stored, ctx);
-  if (ctx?.settings?.set) {
-    const missingPatch = {};
-    let hasChanges = false;
-    for (const key of Object.keys(DEFAULT_SETTINGS)) {
-      if (key.startsWith(SECRET_KEY_PREFIX2)) {
-        if (!stored[key] && normalized[key]) {
-          missingPatch[key] = normalized[key];
-          hasChanges = true;
-        }
-        continue;
-      }
-      if (stored[key] === void 0) {
-        missingPatch[key] = normalized[key];
-        hasChanges = true;
-      }
-    }
-    if (hasChanges) {
-      try {
-        await ctx.settings.set(missingPatch);
-      } catch {
-      }
-    }
-  }
-  return normalized;
-}
-function getCatalogOptions(type, settings, i18n, isZh) {
-  const list = type === "sentence" ? Array.isArray(SENTENCE_SERVICES) && SENTENCE_SERVICES.length ? SENTENCE_SERVICES : null : type === "word" ? Array.isArray(DICT_SERVICES2) && DICT_SERVICES2.length ? DICT_SERVICES2 : null : Array.isArray(SERVICE_LIST) && SERVICE_LIST.length ? SERVICE_LIST : null;
-  if (list) {
-    return list.map((svc) => {
-      let label;
-      try {
-        label = typeof getServiceDisplayName === "function" ? getServiceDisplayName(svc, settings, i18n) : isZh ? svc.nameZh || svc.id : svc.nameEn || svc.id;
-      } catch {
-        label = isZh ? svc.nameZh || svc.id : svc.nameEn || svc.id;
-      }
-      return [svc.id, label];
-    });
-  }
-  return FALLBACK_SERVICE_CATALOG.filter((item) => !type || item[1] === type).map(([id, , zh, en]) => {
-    if (id.startsWith("customgpt") && settings) {
-      const customName = String(settings[`${id}Name`] || "").trim();
-      if (customName) return [id, `${customName}🗝️`];
-    }
-    return [id, isZh ? zh : en];
-  });
-}
-function getLanguageOptions(withAuto, isZh, L3) {
-  const items = Array.isArray(LANGS) && LANGS.length ? LANGS.filter((lang) => lang && lang.code !== "auto").map((lang) => [
-    lang.code,
-    isZh ? lang.name || lang.enName || lang.code : lang.enName || lang.name || lang.code
-  ]) : [
-    ["zh-Hans", isZh ? "简体中文" : "Chinese (Simplified)"],
-    ["zh-Hant", isZh ? "繁体中文" : "Chinese (Traditional)"],
-    ["en", isZh ? "英语" : "English"],
-    ["ja", isZh ? "日语" : "Japanese"],
-    ["ko", isZh ? "韩语" : "Korean"],
-    ["fr", isZh ? "法语" : "French"],
-    ["de", isZh ? "德语" : "German"],
-    ["es", isZh ? "西班牙语" : "Spanish"],
-    ["ru", isZh ? "俄语" : "Russian"]
-  ];
-  return withAuto ? [["auto", L3("lang.auto", "自动检测", "Auto detect")], ...items] : items;
-}
-function buildSettingsSchema(ctx, i18n, actions = {}) {
-  const isZh = typeof i18n?.isZh === "function" ? i18n.isZh() : resolveUiLang(ctx).startsWith("zh");
-  const L3 = (key, zh, en) => {
-    try {
-      const v = i18n?.t?.(key);
-      if (v && v !== key) return v;
-    } catch {
-    }
-    return isZh ? zh : en;
-  };
-  const liveSettings = (typeof actions.getSettings === "function" ? actions.getSettings() : null) || DEFAULT_SETTINGS;
-  const sentenceOpts = getCatalogOptions("sentence", liveSettings, i18n, isZh);
-  const dictOpts = getCatalogOptions("word", liveSettings, i18n, isZh);
-  const allServiceOpts = getCatalogOptions(null, liveSettings, i18n, isZh);
-  const srcLangOpts = getLanguageOptions(true, isZh, L3);
-  const dstLangOpts = getLanguageOptions(false, isZh, L3);
-  const thinkingOpts = THINKING_LEVELS.map(([v, zh, en]) => [v, isZh ? zh : en]);
-  const promptPresetOpts = [
-    ["academic", L3("preset.academic", "学术论文翻译（默认）", "Academic translation (default)")],
-    ["general", L3("preset.general", "通用自然翻译", "General fluent")],
-    ["literal", L3("preset.literal", "忠实直译", "Literal")],
-    ["polish", L3("preset.polish", "学术润色翻译", "Academic polish")],
-    ["custom", L3("preset.custom", "使用下方自定义 Prompt", "Use custom prompt below")]
-  ];
-  const secretField = (id, labelZh, labelEn, placeholder, helpZh, helpEn, controlKey = "translateService") => ({
-    key: `${SECRET_KEY_PREFIX2}${id}`,
-    label: L3(`set.secret.${id}`, labelZh, labelEn),
-    type: "password",
-    secret: true,
-    placeholder: placeholder || "",
-    help: L3(`set.secretHelp.${id}`, helpZh, helpEn),
-    showIf: { key: controlKey, equals: id }
-  });
-  const buildLlmFields = (prefix, { endpointPlaceholder, modelPlaceholder, isAzure, isClaude, isGemini, isCustom }) => {
-    const showIf = { key: "translateService", equals: prefix };
-    const fields = [];
-    if (isCustom) {
-      fields.push(
-        {
-          key: `${prefix}Name`,
-          label: L3(`set.${prefix}Name`, "自定义显示名称", "Custom display name"),
-          type: "text",
-          placeholder: isZh ? "例如：DeepSeek / 本地 Ollama（≤20字）" : "e.g. DeepSeek / Local Ollama (<=20 chars)",
-          help: L3("set.customNameHelp", "用于在服务下拉与对比列中区分不同自定义模型（最多 20 字符）。", "Display name shown in selectors and comparison columns (max 20 chars)."),
-          showIf
-        },
-        {
-          key: `${prefix}ApiFormat`,
-          label: L3(`set.${prefix}ApiFormat`, "API 协议格式", "API format"),
-          type: "select",
-          options: [
-            ["openai", "OpenAI / Ollama"],
-            ["anthropic", "Anthropic Messages"]
-          ],
-          help: L3("set.apiFormatHelp", "支持 OpenAI Chat/Responses、Ollama /api/chat 或 Anthropic Messages 协议。", "Supports OpenAI Chat/Responses, Ollama /api/chat, or Anthropic Messages API."),
-          showIf
-        }
-      );
-    }
-    fields.push({
-      key: `${prefix}Endpoint`,
-      label: L3(`set.${prefix}Endpoint`, "接口端点 (Endpoint)", "Endpoint URL"),
-      type: "text",
-      placeholder: endpointPlaceholder,
-      help: isGemini ? L3("set.geminiEndpointHelp", "包含模型名，例如 https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite", "Include model path, e.g. .../v1beta/models/gemini-2.5-flash-lite") : L3("set.llmEndpointHelp", "可直接填 Base URL（自动补全路径）或完整接口 URL。", "Paste a base URL (auto-completed) or full API endpoint URL."),
-      showIf
-    });
-    if (!isGemini) {
-      fields.push({
-        key: `${prefix}Model`,
-        label: isAzure ? L3("set.azureModel", "部署名称 (Deployment)", "Deployment name") : L3(`set.${prefix}Model`, "模型名称 (Model)", "Model"),
-        type: "text",
-        placeholder: modelPlaceholder,
-        showIf
-      });
-    }
-    if (isAzure) {
-      fields.push({
-        key: "azuregptApiVersion",
-        label: L3("set.azureApiVersion", "API 版本 (api-version)", "API version"),
-        type: "text",
-        placeholder: "2024-06-01",
-        showIf
-      });
-    }
-    fields.push({
-      key: `${prefix}Temperature`,
-      label: L3(`set.${prefix}Temperature`, "采样温度 (Temperature)", "Temperature"),
-      type: "text",
-      placeholder: "0.3",
-      help: L3("set.tempHelp", "范围 0–2，翻译推荐 0.1–0.5；Claude 4.7+ 等不支持温度的模型会自动省略。", "Range 0-2; 0.1-0.5 recommended for translation."),
-      showIf
-    });
-    if (isClaude) {
-      fields.push({
-        key: "claudeMaxTokens",
-        label: L3("set.claudeMaxTokens", "最大输出 Token (max_tokens)", "Max output tokens"),
-        type: "number",
-        min: 256,
-        max: 32768,
-        showIf
-      });
-    }
-    fields.push(
-      {
-        key: `${prefix}ThinkingLevel`,
-        label: L3(`set.${prefix}ThinkingLevel`, "思考深度 (Thinking Level)", "Thinking level"),
-        type: "select",
-        options: thinkingOpts,
-        help: L3("set.thinkingHelp", "自动适配 OpenAI/OpenRouter/DeepSeek/DashScope/Claude/Gemini 思考参数；关闭可提速省 Token。", "Adapts reasoning parameters per provider; set Off for faster, cheaper translation."),
-        showIf
-      },
-      {
-        key: `${prefix}PromptPreset`,
-        label: L3(`set.${prefix}PromptPreset`, "提示词预设 (Prompt)", "Prompt preset"),
-        type: "select",
-        options: promptPresetOpts,
-        showIf
-      },
-      {
-        key: `${prefix}Prompt`,
-        label: L3(`set.${prefix}Prompt`, "自定义提示词 (Custom Prompt)", "Custom prompt"),
-        type: "textarea",
-        rows: 4,
-        placeholder: LLM_PROMPT_PRESETS2.academic,
-        help: L3("set.promptHelp", "选择「使用下方自定义 Prompt」或填写非空内容时生效；支持 ${langFrom}、${langTo}、${sourceText} 占位符。", "Supports ${langFrom}, ${langTo}, and ${sourceText} placeholders."),
-        showIf
-      },
-      {
-        key: `${prefix}CustomParams`,
-        label: L3(`set.${prefix}CustomParams`, "自定义请求体参数 (JSON)", "Custom body params (JSON)"),
-        type: "textarea",
-        rows: 2,
-        placeholder: '{"top_p": 0.9}',
-        help: L3("set.customParamsHelp", "附加到请求 JSON 的额外字段（受保护字段如 model/messages 不会被覆盖）。", "Extra JSON fields merged into request body."),
-        showIf
-      },
-      {
-        key: `${prefix}CustomHeaders`,
-        label: L3(`set.${prefix}CustomHeaders`, "自定义请求头 (JSON)", "Custom headers (JSON)"),
-        type: "textarea",
-        rows: 2,
-        placeholder: '{"X-Title": "Morz Translate"}',
-        help: L3("set.customHeadersHelp", "附加 HTTP 请求头（鉴权与 Content-Type 头受保护不会被覆盖）。", "Extra HTTP headers as a JSON object."),
-        showIf
-      }
-    );
-    return fields;
-  };
-  const notify4 = (msg, kind = "info") => {
-    notifyPlugin(ctx, msg, { kind, timeout: kind === "error" ? 6e3 : 3500 });
-  };
-  const generalFields = [
-    // ════════════════════════ 2. 通用交互 ════════════════════════
-    {
-      key: "autoTranslate",
-      label: L3("set.autoTranslate", "自动翻译选中内容", "Automatically translate selection"),
-      type: "boolean",
-      help: L3("set.autoTranslateHelp", "关闭后，选中文本仅在弹窗/面板中显示「翻译」按钮，需手动点击触发。", "When off, selecting text only shows a manual Translate button.")
-    },
-    {
-      key: "enablePopup",
-      label: L3("set.enablePopup", "划词时显示翻译弹窗", "Show pop-up on selection"),
-      type: "boolean"
-    },
-    {
-      key: "selectionTriggerMode",
-      label: L3("set.selectionTriggerMode", "划词触发方式", "Selection trigger mode"),
-      type: "select",
-      options: [
-        ["auto", L3("set.triggerAuto", "划词立即弹出（默认）", "Auto pop-up immediately")],
-        ["icon", L3("set.triggerIcon", "选区旁显示悬浮图标（悬停/点击触发）", "Floating icon beside selection (hover/click)")],
-        ["modifier", L3("set.triggerModifier", "按住/轻按修饰键才触发（防打扰）", "Modifier key trigger (non-intrusive)")],
-        ["manual", L3("set.triggerManual", "仅手动触发（快捷键 / 右键 / 命令）", "Manual only (hotkey / menu / command)")]
-      ],
-      help: L3(
-        "set.selectionTriggerModeHelp",
-        "不希望每次划词都被弹窗打扰时，推荐使用「悬浮图标」或「修饰键触发」。",
-        "Use Floating Icon or Modifier Key mode to avoid pop-ups interrupting normal editing."
-      ),
-      showIf: { key: "enablePopup", equals: "true" }
-    },
-    {
-      key: "triggerIconBehavior",
-      label: L3("set.triggerIconBehavior", "悬浮图标激活方式", "Floating icon activation"),
-      type: "select",
-      options: [
-        ["hover", L3("set.triggerIconHover", "光标悬停即展开（也支持点击）", "Hover to open (click also works)")],
-        ["click", L3("set.triggerIconClick", "仅点击图标展开", "Click only")]
-      ],
-      help: L3(
-        "set.triggerIconBehaviorHelp",
-        "选区右侧出现轻巧墨点图标，光标轻停 160ms 自动打开翻译小窗，避免误触。",
-        "A compact badge appears beside your selection; brief hover (160ms) or click opens translation."
-      ),
-      showIf: { key: "selectionTriggerMode", equals: "icon" }
-    },
-    {
-      key: "triggerModifier",
-      label: L3("set.triggerModifier", "划词触发修饰键", "Trigger modifier key"),
-      type: "select",
-      options: [
-        ["alt", L3("set.modAlt", "Alt / Option（推荐，不与多光标/复制冲突）", "Alt / Option (recommended, conflict-free)")],
-        ["ctrl", L3("set.modCtrl", "Ctrl / ⌘（划词松手按住或选后单敲，不干扰 Ctrl+C）", "Ctrl / Cmd (hold at release or tap alone)")],
-        ["shift", L3("set.modShift", "Shift（划词松手按住或选后单敲）", "Shift (hold at release or tap alone)")]
-      ],
-      help: L3(
-        "set.triggerModifierHelp",
-        "支持两种零冲突用法：① 划选结束松手时按住该键；② 正常划选后单独轻按一下该键（组合键如 Ctrl+C 绝不误触）。",
-        "Hold the modifier as you finish selecting, or select normally then tap the modifier key alone (combos like Ctrl+C are ignored)."
-      ),
-      showIf: { key: "selectionTriggerMode", equals: "modifier" }
-    },
-    {
-      key: "hidePopupTextarea",
-      label: L3("set.hidePopupTextarea", "精简弹窗（隐藏译文区，仅留操作按钮）", "Compact pop-up (hide translation text area)"),
-      type: "boolean",
-      help: L3("set.hidePopupTextareaHelp", "适合习惯在右侧栏查看译文、仅用弹窗触发朗读/加入笔记的用户。", "Useful if you prefer reading translations in the side panel."),
-      showIf: { key: "enablePopup", equals: "true" }
-    },
-    {
-      key: "enableDict",
-      label: L3("set.enableDict", "单词自动使用词典服务", "Use dictionary for single words"),
-      type: "boolean",
-      help: L3("set.enableDictHelp", "选中单个单词时优先查词典（含音标/词性/例句），无结果时自动回退句子翻译。", "Routes single words to the dictionary service with automatic sentence fallback.")
-    },
-    {
-      key: "dictProgressiveDisclosure",
-      label: L3("set.dictProgressiveDisclosure", "词典弹窗层层递进展示（先看核心释义）", "Progressive dictionary cards (summary first)"),
-      type: "boolean",
-      help: L3(
-        "set.dictProgressiveDisclosureHelp",
-        "开启后查词默认仅展示音标与核心释义，保持小巧不遮挡正文；点击底部胶囊按需逐层展开词形、同义词、短语与例句。",
-        "Shows phonetics and core meanings first to keep pop-ups compact; expand forms, synonyms, phrases, and examples on demand."
-      ),
-      showIf: { key: "enableDict", equals: "true" }
-    },
-    {
-      key: "showPlayBtn",
-      label: L3("set.showPlayBtn", "显示发音与朗读按钮 🔊", "Show pronunciation & TTS buttons 🔊"),
-      type: "boolean"
-    },
-    {
-      key: "autoPlay",
-      label: L3("set.autoPlay", "查词时自动播放首个发音", "Auto-play pronunciation on dictionary lookup"),
-      type: "boolean",
-      showIf: { key: "showPlayBtn", equals: "true" }
-    },
-    {
-      key: "enableNote",
-      label: L3("set.enableNote", "启用「加入笔记」动作", 'Enable "Add to note" action'),
-      type: "boolean"
-    },
-    {
-      key: "noteInsertMode",
-      label: L3("set.noteInsertMode", "加入笔记插入模式", "Note insertion mode"),
-      type: "select",
-      options: [
-        ["append", L3("note.append", "追加译文", "Append")],
-        ["blockquote", L3("note.blockquote", "引用块 (> )", "Blockquote")],
-        ["callout", L3("note.callout", "折叠标注 (Callout)", "Callout")],
-        ["replace", L3("note.replace", "替换原文", "Replace")],
-        ["custom", L3("note.custom", "自定义模板", "Custom")]
-      ],
-      help: L3("set.noteInsertModeHelp", "所有写入前都会校验当前文档与选区，避免跨文档误写；阅读模式与 PDF/附件下自动禁用写入。", "Validates active document and selection before writing."),
-      showIf: { key: "enableNote", equals: "true" }
-    },
-    {
-      key: "noteTemplate",
-      label: L3("set.noteTemplate", "自定义插入模板", "Custom note template"),
-      type: "textarea",
-      rows: 3,
-      placeholder: "\n> {{result}}\n",
-      help: L3("set.noteTemplateHelp", "可用变量：{{raw}}、{{result}}、{{service}}、{{splitChar}}。", "Available placeholders: {{raw}}, {{result}}, {{service}}, {{splitChar}}."),
-      showIf: { key: "noteInsertMode", equals: "custom" }
-    },
-    {
-      key: "protectMarkdown",
-      label: L3("set.protectMarkdown", "保护 Markdown 语法与 LaTeX 公式", "Protect Markdown syntax & LaTeX formulas"),
-      type: "boolean",
-      help: L3("set.protectMarkdownHelp", "翻译前用占位符保护行内代码、$...$/$$...$$ 公式、链接 URL 与双链，译后精确还原。", "Preserves inline code, LaTeX math, links, and wikilinks during translation.")
-    },
-    {
-      key: "mergeLineBreaks",
-      label: L3("set.mergeLineBreaks", "自动合并 PDF 句中硬换行", "Auto-join soft line breaks from PDFs"),
-      type: "boolean",
-      help: L3("set.mergeLineBreaksHelp", "自动合并从 PDF/TXT 选中文本中残留的句中换行并修复断词连字符（保留段落空行、列表、标题与代码块）。", "Joins stray single line breaks and fixes hyphenation while preserving paragraphs, lists, headings, and code blocks.")
-    },
-    {
-      key: "enablePdfAdapter",
-      label: L3("set.enablePdfAdapter", "PDF / TXT / 表格专项划词与智能清洗", "PDF / TXT / Table selection & PDF text optimizer"),
-      type: "boolean",
-      help: L3(
-        "set.enablePdfAdapterHelp",
-        "启用后在 PDF、TXT、DOCX、HTML 附件与 Markdown 表格中均可划词翻译，并自动修复 PDF 双栏错行、连字拆分（ﬁ/ﬂ）、孤立页码与中英文断词。",
-        "Enables selection translation inside PDF, TXT, DOCX, HTML, and Markdown tables with automatic PDF layout & ligature cleanup."
-      )
-    },
-    {
-      key: "concatKey",
-      label: L3("set.concatKey", "划词时按住 Ctrl/⌘ 临时拼接", "Hold Ctrl/⌘ while selecting to concatenate"),
-      type: "boolean",
-      help: L3("set.concatKeyHelp", "按住修饰键划选跨段文本时自动并入当前任务并智能拼接中英文空格。", "Appends new selections to the current translation task.")
-    },
-    {
-      key: "attachDocContext",
-      label: L3("set.attachDocContext", "向 LLM 附带当前文档标题与上下文", "Attach current document context to LLM"),
-      type: "boolean",
-      help: L3("set.attachDocContextHelp", "仅发送当前文档标题与选区附近摘要，提高专业术语一致性。", "Sends document title and nearby excerpt to LLM engines for better terminology.")
-    },
-    {
-      key: "llmStream",
-      label: L3("set.llmStream", "LLM 流式逐字输出", "Stream LLM translations"),
-      type: "boolean",
-      help: L3("set.llmStreamHelp", "优先使用 SSE 流式输出并 60ms 节流刷新；遇到 CORS 限制时自动无感降级为非流式。", "Streams tokens via SSE with automatic non-streaming fallback on CORS issues.")
-    },
-    {
-      key: "hideUnconfiguredServices",
-      label: L3("set.hideUnconfiguredServices", "快捷选择器隐藏未配置密钥的服务", "Hide unconfigured keyed services in quick selectors"),
-      type: "boolean"
-    }
-  ];
-  const schema = [
-    // ════════════════════════ 1. 翻译服务与密钥（最顶部，切换即就地展开密钥与参数） ════════════════════════
-    {
-      key: "translateService",
-      label: L3("set.translateService", "默认翻译服务", "Default translation service"),
-      type: "select",
-      options: sentenceOpts,
-      help: L3(
-        "set.translateServiceHelp",
-        "无徽标=免密钥；📍=需本地/自建服务；🗝️=需配置密钥。切换服务后，正下方将立即显示该服务的密钥与参数。",
-        "No badge = free; 📍 = self-hosted; 🗝️ = API key required. Secret & parameters appear right below when selected."
-      )
-    },
-    // ── 各翻译服务专属密钥与参数（直接随 translateService 就地动态显隐）──
-    // Google / Google API
-    secretField("google", "Google 反代地址（可选）", "Google proxy URL (optional)", "https://your-proxy.example.com", "留空使用官方 translate.google.com；也可在此或下方填自建反代地址。", "Optional custom proxy base URL for Google Translate."),
-    {
-      key: "googleEndpoint",
-      label: L3("set.googleEndpoint", "Google 自定义镜像端点（可选）", "Google custom mirror endpoint"),
-      type: "text",
-      placeholder: "https://translate.google.com",
-      showIf: { key: "translateService", equals: "google" }
-    },
-    secretField("googleapi", "Google(API) 反代地址（可选）", "Google(API) proxy URL (optional)", "https://your-proxy.example.com", "留空使用官方 translate.googleapis.com。", "Optional custom proxy base URL for Google(API)."),
-    {
-      key: "googleapiEndpoint",
-      label: L3("set.googleapiEndpoint", "Google(API) 自定义镜像端点（可选）", "Google(API) custom mirror endpoint"),
-      type: "text",
-      placeholder: "https://translate.googleapis.com",
-      showIf: { key: "translateService", equals: "googleapi" }
-    },
-    // CNKI
-    {
-      key: "cnkiRegex",
-      label: L3("set.cnkiRegex", "CNKI 广告清理正则", "CNKI cleanup regex"),
-      type: "text",
-      placeholder: "(查看名企职位.+?https://dict\\.cnki\\.net[a-zA-Z./]+\\.html?)",
-      showIf: { key: "translateService", equals: "cnki" }
-    },
-    {
-      key: "cnkiUseSplit",
-      label: L3("set.cnkiUseSplit", "CNKI 长文本自动分块（≤800 字）", "Split long text for CNKI (<=800 chars)"),
-      type: "boolean",
-      showIf: { key: "translateService", equals: "cnki" }
-    },
-    // MyMemory
-    {
-      key: "mymemoryEmail",
-      label: L3("set.mymemoryEmail", "MyMemory 邮箱（免费提额至 50k/天）", "MyMemory email (raises quota to 50k/day)"),
-      type: "text",
-      placeholder: "you@example.com",
-      showIf: { key: "translateService", equals: "mymemory" }
-    },
-    // DeepLX / Self-hosted
-    {
-      key: "deeplxEndpoint",
-      label: L3("set.deeplxEndpoint", "DeepLX JSON-RPC 端点", "DeepLX JSON-RPC endpoint"),
-      type: "text",
-      placeholder: "https://www2.deepl.com/jsonrpc",
-      showIf: { key: "translateService", equals: "deeplx" }
-    },
-    secretField("deeplcustom", "DeepLX(API) Token（可选）", "DeepLX(API) token (optional)", "", "若自建 DeepLX 接口设置了访问令牌，在此填写。", "Optional access token for your self-hosted DeepLX endpoint."),
-    {
-      key: "deeplcustomEndpoint",
-      label: L3("set.deeplcustomEndpoint", "DeepLX(API) 接口地址", "DeepLX(API) endpoint"),
-      type: "text",
-      placeholder: "http://localhost:1188/translate",
-      showIf: { key: "translateService", equals: "deeplcustom" }
-    },
-    secretField("libretranslate", "LibreTranslate API Key（可选）", "LibreTranslate API key (optional)", "", "本地免密部署可留空。", "Leave empty if your LibreTranslate instance requires no key."),
-    {
-      key: "libretranslateEndpoint",
-      label: L3("set.libretranslateEndpoint", "LibreTranslate 地址", "LibreTranslate endpoint"),
-      type: "text",
-      placeholder: "http://localhost:5000",
-      showIf: { key: "translateService", equals: "libretranslate" }
-    },
-    secretField("mtranserver", "MTranServer Token（可选）", "MTranServer token (optional)", "", "若启动 MTranServer 时设置了 CORE_API_TOKEN，请填写。", "Optional authorization token for MTranServer."),
-    {
-      key: "mtranserverEndpoint",
-      label: L3("set.mtranserverEndpoint", "MTranServer 接口地址", "MTranServer endpoint"),
-      type: "text",
-      placeholder: "http://localhost:8989/translate",
-      showIf: { key: "translateService", equals: "mtranserver" }
-    },
-    {
-      key: "mtranserverV3",
-      label: L3("set.mtranserverV3", "使用 MTranServer v3+ 语言码 (zh-Hans / zh-Hant)", "Use MTranServer v3+ language codes"),
-      type: "boolean",
-      showIf: { key: "translateService", equals: "mtranserver" }
-    },
-    {
-      key: "nllbMode",
-      label: L3("set.nllbMode", "NLLB 后端模式", "NLLB backend mode"),
-      type: "select",
-      options: [
-        ["nllb-api", "nllb-api (GET)"],
-        ["nllb-serve", "nllb-serve (POST)"]
-      ],
-      showIf: { key: "translateService", equals: "nllb" }
-    },
-    {
-      key: "nllbApiEndpoint",
-      label: L3("set.nllbApiEndpoint", "nllb-api 地址", "nllb-api endpoint"),
-      type: "text",
-      placeholder: "http://localhost:7860",
-      showIf: { key: "translateService", equals: "nllb" }
-    },
-    {
-      key: "nllbServeEndpoint",
-      label: L3("set.nllbServeEndpoint", "nllb-serve 地址", "nllb-serve endpoint"),
-      type: "text",
-      placeholder: "http://localhost:6060",
-      showIf: { key: "translateService", equals: "nllb" }
-    },
-    {
-      key: "potPort",
-      label: L3("set.potPort", "Pot 本地监听端口", "Pot local port"),
-      type: "number",
-      min: 1,
-      max: 65535,
-      help: L3("set.potPortHelp", "默认 60828，将文本推送至本地 Pot 桌面软件翻译。", "Default 60828; sends text to local Pot desktop app."),
-      showIf: { key: "translateService", equals: "pot" }
-    },
-    // 有道智云
-    secretField("youdaozhiyun", "有道智云密钥 (appKey#appSecret[#vocabId])", "Youdao Zhiyun secret (appKey#appSecret[#vocabId])", "appKey#appSecret", "用 # 分隔，可选第 3 段填入术语表 vocabId。", "Format: appKey#appSecret or appKey#appSecret#vocabId."),
-    {
-      key: "youdaozhiyunDomain",
-      label: L3("set.youdaozhiyunDomain", "有道智云翻译领域", "Youdao Zhiyun domain"),
-      type: "select",
-      options: YOUDAO_DOMAINS2.map(([v, zh, en]) => [v, isZh ? zh : en]),
-      showIf: { key: "translateService", equals: "youdaozhiyun" }
-    },
-    // 有道子曰大模型
-    secretField("youdaozhiyunllm", "有道子曰密钥 (appKey#appSecret)", "Youdao LLM secret (appKey#appSecret)", "appKey#appSecret", "在有道智云控制台创建大模型翻译应用获取。", "Format: appKey#appSecret."),
-    {
-      key: "youdaozhiyunllmModel",
-      label: L3("set.youdaozhiyunllmModel", "子曰模型版本", "Youdao LLM model"),
-      type: "select",
-      options: [
-        ["0", isZh ? "子曰 Pro-14B (0)" : "Pro-14B (0)"],
-        ["3", isZh ? "子曰 Lite-1.5B (3)" : "Lite-1.5B (3)"]
-      ],
-      showIf: { key: "translateService", equals: "youdaozhiyunllm" }
-    },
-    {
-      key: "youdaozhiyunllmEndpoint",
-      label: L3("set.youdaozhiyunllmEndpoint", "子曰接口端点", "Youdao LLM endpoint"),
-      type: "text",
-      placeholder: "https://openapi.youdao.com/proxy/http/llm-trans",
-      showIf: { key: "translateService", equals: "youdaozhiyunllm" }
-    },
-    {
-      key: "youdaozhiyunllmPrompt",
-      label: L3("set.youdaozhiyunllmPrompt", "子曰自定义指令（≤1200 字，可选）", "Youdao LLM prompt (optional, <=1200 chars)"),
-      type: "textarea",
-      rows: 3,
-      showIf: { key: "translateService", equals: "youdaozhiyunllm" }
-    },
-    // 百度通用 & 垂直领域
-    secretField("baidu", "百度翻译密钥 (appid#key[#action])", "Baidu secret (appid#key[#action])", "appid#key", "可选第 3 段填 1 开启术语干预。", "Format: appid#key or appid#key#1."),
-    secretField("baidufield", "百度领域翻译密钥 (appid#key[#domain])", "Baidu Field secret (appid#key[#domain])", "appid#key#academic", "若省略第 3 段，自动使用下方所选领域。", "Format: appid#key or appid#key#domain."),
-    {
-      key: "baidufieldDomain",
-      label: L3("set.baidufieldDomain", "百度垂直领域", "Baidu vertical domain"),
-      type: "select",
-      options: BAIDU_FIELD_DOMAINS2.map(([v, zh, en]) => [v, isZh ? zh : en]),
-      showIf: { key: "translateService", equals: "baidufield" }
-    },
-    // 腾讯云 TMT
-    secretField("tencent", "腾讯云密钥 (SecretId#SecretKey)", "Tencent secret (SecretId#SecretKey)", "AKID...#SecretKey", "支持 2–4 段 SecretId#SecretKey[#region][#projectId]。", "Format: SecretId#SecretKey[#region][#projectId]."),
-    {
-      key: "tencentRegion",
-      label: L3("set.tencentRegion", "腾讯云地域 (Region)", "Tencent region"),
-      type: "select",
-      options: TENCENT_REGIONS,
-      showIf: { key: "translateService", equals: "tencent" }
-    },
-    {
-      key: "tencentProjectId",
-      label: L3("set.tencentProjectId", "项目 ID (ProjectId)", "Project ID"),
-      type: "text",
-      placeholder: "0",
-      showIf: { key: "translateService", equals: "tencent" }
-    },
-    {
-      key: "tencentTermRepoIDList",
-      label: L3("set.tencentTermRepoIDList", "术语库 ID 列表（逗号分隔，可选）", "Terminology repo IDs (comma-separated)"),
-      type: "text",
-      placeholder: "repo-1,repo-2",
-      showIf: { key: "translateService", equals: "tencent" }
-    },
-    {
-      key: "tencentSentRepoIDList",
-      label: L3("set.tencentSentRepoIDList", "例句库 ID 列表（逗号分隔，可选）", "Sentence repo IDs (comma-separated)"),
-      type: "text",
-      placeholder: "sent-1,sent-2",
-      showIf: { key: "translateService", equals: "tencent" }
-    },
-    // 阿里云 MT
-    secretField("aliyun", "阿里云密钥 (AccessKeyId#AccessKeySecret[#endpoint])", "Aliyun secret (AccessKeyId#AccessKeySecret[#endpoint])", "LTAI...#Secret", "可选第 3 段指定地域端点如 https://mt.cn-hangzhou.aliyuncs.com/。", "Format: AccessKeyId#AccessKeySecret[#endpoint]."),
-    {
-      key: "aliyunAction",
-      label: L3("set.aliyunAction", "阿里云接口动作 (Action)", "Aliyun action"),
-      type: "select",
-      options: [
-        ["TranslateGeneral", isZh ? "通用版 (TranslateGeneral)" : "General (TranslateGeneral)"],
-        ["Translate", isZh ? "专业版 (Translate)" : "Pro (Translate)"],
-        ["TranslateECommerce", isZh ? "电商版 (TranslateECommerce)" : "E-Commerce (TranslateECommerce)"]
-      ],
-      showIf: { key: "translateService", equals: "aliyun" }
-    },
-    {
-      key: "aliyunScene",
-      label: L3("set.aliyunScene", "阿里云场景 (Scene)", "Aliyun scene"),
-      type: "text",
-      placeholder: "general",
-      help: L3("set.aliyunSceneHelp", "通用版填 general；专业版可填 title / description / medical / finance / social 等。", "Use general for standard tier; title/medical/finance etc. for Pro."),
-      showIf: { key: "translateService", equals: "aliyun" }
-    },
-    // Qwen-MT
-    secretField("qwenmt", "百炼 DashScope API Key", "DashScope API key", "sk-...", "阿里云百炼控制台获取的 API Key。", "API key from Alibaba Cloud Model Studio (DashScope)."),
-    {
-      key: "qwenmtEndpoint",
-      label: L3("set.qwenmtEndpoint", "Qwen-MT 兼容端点", "Qwen-MT endpoint"),
-      type: "text",
-      placeholder: "https://dashscope.aliyuncs.com/compatible-mode",
-      showIf: { key: "translateService", equals: "qwenmt" }
-    },
-    {
-      key: "qwenmtModel",
-      label: L3("set.qwenmtModel", "Qwen-MT 模型", "Qwen-MT model"),
-      type: "text",
-      placeholder: "qwen-mt-plus",
-      showIf: { key: "translateService", equals: "qwenmt" }
-    },
-    {
-      key: "qwenmtDomains",
-      label: L3("set.qwenmtDomains", "Qwen-MT 领域提示词（可选）", "Qwen-MT domain prompt (optional)"),
-      type: "text",
-      placeholder: isZh ? "例如：计算机科学与机器学习学术论文" : "e.g. Computer science & machine learning papers",
-      showIf: { key: "translateService", equals: "qwenmt" }
-    },
-    // 彩云小译
-    secretField("caiyun", "彩云小译 Token", "Caiyun token", "token", "在彩云科技开放平台获取个人 Token。", "Token from Caiyun AI open platform."),
-    // 小牛翻译
-    secretField("niutranspro", "小牛翻译 API Key (apikey 或 appId#apikey)", "NiuTrans key (apikey or appId#apikey)", "apikey", "v1 接口直接填 32 位 apikey；v2 接口填 appId#apikey。", "32-char apikey for v1, or appId#apikey for v2."),
-    {
-      key: "niutransEndpoint",
-      label: L3("set.niutransEndpoint", "小牛接口端点", "NiuTrans endpoint"),
-      type: "text",
-      placeholder: "https://api.niutrans.com/NiuTransServer/translation",
-      showIf: { key: "translateService", equals: "niutranspro" }
-    },
-    {
-      key: "niutransDictNo",
-      label: L3("set.niutransDictNo", "术语词典库 ID (dictNo，可选)", "Terminology dictNo (optional)"),
-      type: "text",
-      showIf: { key: "translateService", equals: "niutranspro" }
-    },
-    {
-      key: "niutransMemoryNo",
-      label: L3("set.niutransMemoryNo", "翻译记忆库 ID (memoryNo，可选)", "Translation memoryNo (optional)"),
-      type: "text",
-      showIf: { key: "translateService", equals: "niutranspro" }
-    },
-    // 火山官方 API
-    secretField("huoshan", "火山引擎密钥 (AccessKeyId#SecretAccessKey)", "Volcengine secret (AccessKeyId#SecretAccessKey)", "AKLT...#Secret", "在火山引擎控制台获取机器翻译 AK/SK。", "Format: AccessKeyId#SecretAccessKey."),
-    // 讯飞双引擎
-    secretField("xftrans", "讯飞密钥 (AppID#ApiSecret#ApiKey)", "iFlytek secret (AppID#ApiSecret#ApiKey)", "AppID#ApiSecret#ApiKey", "三段以 # 分隔，顺序为 AppID#ApiSecret#ApiKey。", "Three parts separated by #: AppID#ApiSecret#ApiKey."),
-    {
-      key: "xftransEngine",
-      label: L3("set.xftransEngine", "讯飞翻译引擎", "iFlytek engine"),
-      type: "select",
-      options: [
-        ["xftrans", isZh ? "讯飞自研 (itrans)" : "iFlytek Native (itrans)"],
-        ["niutrans", isZh ? "讯飞小牛 (ntrans)" : "iFlytek NiuTrans (ntrans)"]
-      ],
-      showIf: { key: "translateService", equals: "xftrans" }
-    },
-    // DeepL Free & Pro
-    secretField("deeplfree", "DeepL Free 密钥 (authKey[#glossary_id])", "DeepL Free key (authKey[#glossary_id])", "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:fx", "免费计划密钥通常以 :fx 结尾，可选 #glossary_id。", "Auth key ending in :fx, optional #glossary_id."),
-    secretField("deeplpro", "DeepL Pro 密钥 (authKey[#glossary_id])", "DeepL Pro key (authKey[#glossary_id])", "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx", "付费 Pro 密钥，可选 #glossary_id。", "Pro auth key, optional #glossary_id."),
-    {
-      key: "deeplProEndpoint",
-      label: L3("set.deeplProEndpoint", "DeepL Pro 接口端点", "DeepL Pro endpoint"),
-      type: "text",
-      placeholder: "https://api.deepl.com/v2/translate",
-      showIf: { key: "translateService", equals: "deeplpro" }
-    },
-    {
-      key: "deeplFormality",
-      label: L3("set.deeplFormality", "DeepL 正式度 (Formality)", "DeepL formality"),
-      type: "select",
-      options: DEEPL_FORMALITIES2.map(([v, zh, en]) => [v, isZh ? zh : en]),
-      showIf: { key: "translateService", equals: ["deeplfree", "deeplpro"] }
-    },
-    // Microsoft Translator
-    secretField("microsoft", "微软翻译密钥 (key[#region])", "Microsoft key (key[#region])", "32-char-key#eastus", "若密钥未带 #region，可在下方单独填区域。", "Subscription key, optionally #region."),
-    {
-      key: "microsoftRegion",
-      label: L3("set.microsoftRegion", "微软资源区域 (Region，全局资源可留空)", "Microsoft region (optional)"),
-      type: "text",
-      placeholder: "eastus",
-      showIf: { key: "translateService", equals: "microsoft" }
-    },
-    // WordsTalk & OpenL
-    secretField("wordstalk", "WordsTalk API Key", "WordsTalk API key", "key", "学术翻译专用服务，禁用自动重试以防重复扣费。", "Academic translation key; auto-retry disabled to protect quota."),
-    secretField("openl", "OpenL 密钥 (service1,service2#apikey)", "OpenL secret (service1,service2#apikey)", "deepl,google#apikey", "逗号分隔子引擎，# 后接 OpenL API Key。", "Format: service1,service2#apikey."),
-    // LLM 家族：ChatGPT / AzureGPT / Claude / Gemini / CustomGPT 1-3
-    secretField("chatgpt", "OpenAI / ChatGPT API Key", "OpenAI API key", "sk-...", "用于 ChatGPT 槽位，也可填入兼容 OpenAI 协议的中转 Key。", "API key for OpenAI or compatible gateway."),
-    ...buildLlmFields("chatgpt", {
-      endpointPlaceholder: "https://api.openai.com/v1/chat/completions",
-      modelPlaceholder: "gpt-4o-mini"
-    }),
-    secretField("azuregpt", "Azure OpenAI API Key", "Azure OpenAI API key", "api-key", "使用 api-key 请求头鉴权。", "Azure OpenAI subscription key."),
-    ...buildLlmFields("azuregpt", {
-      endpointPlaceholder: "https://your-resource.openai.azure.com",
-      modelPlaceholder: "gpt-4o-deployment",
-      isAzure: true
-    }),
-    secretField("claude", "Anthropic Claude API Key", "Anthropic API key", "sk-ant-...", "原生 Anthropic Messages API 鉴权。", "API key for Anthropic Claude."),
-    ...buildLlmFields("claude", {
-      endpointPlaceholder: "https://api.anthropic.com/v1/messages",
-      modelPlaceholder: "claude-3-7-sonnet-20250219",
-      isClaude: true
-    }),
-    secretField("gemini", "Google Gemini API Key", "Gemini API key", "AIza...", "Google AI Studio 获取的 Gemini API Key。", "API key from Google AI Studio."),
-    ...buildLlmFields("gemini", {
-      endpointPlaceholder: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite",
-      modelPlaceholder: "",
-      isGemini: true
-    }),
-    secretField("customgpt1", "自定义 GPT 1 API Key（本地 Ollama 可留空）", "Custom GPT 1 API key (optional for Ollama)", "sk-...", "适用于 DeepSeek / OpenRouter / 硅基流动 / 火山方舟 / Ollama 等。", "Supports DeepSeek, OpenRouter, Ollama, or any OpenAI/Anthropic gateway."),
-    ...buildLlmFields("customgpt1", {
-      endpointPlaceholder: "https://api.deepseek.com/v1",
-      modelPlaceholder: "deepseek-chat",
-      isCustom: true
-    }),
-    secretField("customgpt2", "自定义 GPT 2 API Key（本地 Ollama 可留空）", "Custom GPT 2 API key (optional for Ollama)", "sk-...", "独立第二套自定义 LLM 槽位，便于独立窗口多模型对比。", "Second independent custom LLM slot."),
-    ...buildLlmFields("customgpt2", {
-      endpointPlaceholder: "https://openrouter.ai/api/v1",
-      modelPlaceholder: "anthropic/claude-3.5-sonnet",
-      isCustom: true
-    }),
-    secretField("customgpt3", "自定义 GPT 3 API Key（本地 Ollama 可留空）", "Custom GPT 3 API key (optional for Ollama)", "", "推荐用于本地 Ollama（如 http://localhost:11434/api/chat）。", "Third independent custom LLM slot (great for local Ollama)."),
-    ...buildLlmFields("customgpt3", {
-      endpointPlaceholder: "http://localhost:11434/api/chat",
-      modelPlaceholder: "qwen2.5:7b",
-      isCustom: true
-    }),
-    // ── 一键直达当前服务 API 申请 / 官网控制台 ──
-    {
-      key: "openServiceConsole",
-      label: L3("set.openServiceConsole", "API 申请与控制台", "API console & key portal"),
-      type: "button",
-      value: L3("btn.openServiceConsole", "打开当前服务申请页 / 控制台 ↗", "Open API Console ↗"),
-      help: L3(
-        "set.openServiceConsoleHelp",
-        "直接跳转上方所选翻译服务的官方密钥申请页或控制台；若所选为免密钥服务，无需申请即可直接使用。",
-        "Opens the official API key portal or console for the selected translation service."
-      ),
-      action: async (values) => {
-        const targetId = values?.translateService || liveSettings.translateService;
-        const merged = { ...liveSettings, ...values || {} };
-        const info = getServiceConsoleInfo(targetId, merged);
-        if (!info?.url) {
-          notify4(
-            L3(
-              "msg.serviceNoKeyNeeded",
-              "当前所选服务为免密钥内置引擎，无需申请 API Key 即可直接使用。",
-              "The selected service requires no API key and works out of the box."
-            ),
-            "info"
-          );
-          return;
-        }
-        openExternalUrl(info.url, { ctx, notify: notify4 });
-        notify4(
-          isZh ? `已打开：${info.labelZh}（${info.url}）` : `Opened: ${info.labelEn} (${info.url})`,
-          "success"
-        );
-      }
-    },
-    // ── 立即测试当前所选默认翻译服务 ──
-    {
-      key: "testCurrentService",
-      label: L3("set.testCurrentService", "连通性测试", "Connection test"),
-      type: "button",
-      value: L3("btn.testService", "测试当前默认服务", "Test active service"),
-      busyText: L3("btn.testing", "测试中…", "Testing…"),
-      help: L3("set.testCurrentServiceHelp", "使用当前表单中填写的密钥与参数，立即测试上方选中的默认翻译服务。", "Tests the selected default translation service using live form values."),
-      action: async (values) => {
-        const targetId = values?.translateService || liveSettings.translateService;
-        if (typeof actions.testService !== "function") {
-          notify4(L3("err.noTestAction", "测试功能尚未就绪", "Test handler is not available"), "error");
-          return;
-        }
-        try {
-          const res = await actions.testService(targetId, values);
-          if (res?.ok) {
-            notify4(
-              L3("msg.testOk", `测试成功 (${res.elapsedMs}ms)：${res.sample || "OK"}`, `Success (${res.elapsedMs}ms): ${res.sample || "OK"}`),
-              "success"
-            );
-          } else {
-            notify4(
-              L3("msg.testFail", `测试失败 (${res?.elapsedMs ?? 0}ms)：${res?.error || "未知错误"}`, `Failed (${res?.elapsedMs ?? 0}ms): ${res?.error || "Unknown error"}`),
-              "error"
-            );
-          }
-        } catch (err) {
-          notify4(String(err?.message || err), "error");
-        }
-      }
-    },
-    // ── 语言与词典服务 ──
-    {
-      key: "sourceLanguage",
-      label: L3("set.sourceLanguage", "默认源语言", "Source language"),
-      type: "select",
-      options: srcLangOpts
-    },
-    {
-      key: "targetLanguage",
-      label: L3("set.targetLanguage", "默认目标语言", "Target language"),
-      type: "select",
-      options: dstLangOpts
-    },
-    {
-      key: "secondTargetLanguage",
-      label: L3("set.secondTargetLanguage", "第二目标语言（同语自动互译）", "Secondary target (auto-reverse)"),
-      type: "select",
-      options: [
-        ["", L3("lang.none", "关闭（不自动切换）", "Off (do not auto-switch)")],
-        ...dstLangOpts
-      ],
-      help: L3("set.secondTargetLanguageHelp", "当源语言为自动检测且检测到原文与默认目标语言相同时（如默认译中文却选中了中文），自动改译为此语言。", "When source is auto-detect and matches the target language, automatically translate into this secondary language instead.")
-    },
-    {
-      key: "dictService",
-      label: L3("set.dictService", "默认词典服务", "Default dictionary service"),
-      type: "select",
-      options: dictOpts,
-      help: L3("set.dictServiceHelp", "桌面端默认有道词典，Web 端默认 Free Dictionary（带 CORS）；选择 LLM 智能词典时下方立即展开引擎配置。", "Defaults to Youdao on desktop and Free Dictionary on Web.")
-    },
-    {
-      key: "llmdictService",
-      label: L3("set.llmdictService", "LLM 词典底层引擎", "LLM dictionary backing engine"),
-      type: "select",
-      options: [
-        ["", isZh ? "自动选用已配置的 LLM 引擎" : "Auto-pick configured LLM"],
-        ["chatgpt", "ChatGPT"],
-        ["azuregpt", "AzureGPT"],
-        ["claude", "Claude"],
-        ["gemini", "Gemini"],
-        ["customgpt1", liveSettings.customgpt1Name || "Custom GPT 1"],
-        ["customgpt2", liveSettings.customgpt2Name || "Custom GPT 2"],
-        ["customgpt3", liveSettings.customgpt3Name || "Custom GPT 3"]
-      ],
-      help: L3("set.llmdictServiceHelp", "复用对应 LLM 引擎的端点与模型生成结构化词典卡片（支持任意语种与上下文释义）。", "Reuses the selected LLM engine to generate structured dictionary cards."),
-      showIf: { key: "dictService", equals: "llmdict" }
-    },
-    secretField(
-      "llmdict",
-      "LLM 词典独立密钥（可选，留空复用上方引擎密钥）",
-      "LLM Dict key override (optional)",
-      "",
-      "留空时自动复用所选底层 LLM 引擎的密钥。",
-      "Leave empty to reuse the selected LLM engine's key.",
-      "dictService"
-    ),
-    // ── 批量密钥与自定义 GPT 管理 ──
-    {
-      key: "openKeyManager",
-      label: L3("set.openKeyManager", "管理全部服务密钥", "Manage all service keys"),
-      type: "button",
-      value: L3("btn.openKeyManager", "配置/批量管理其他服务密钥", "Manage All Service Keys"),
-      help: L3("set.openKeyManagerHelp", "无需切换默认服务，即可可视化配置或用 JSON 批量管理备用服务与多引擎对比窗口的密钥（安全写入系统钥匙串）。", "Configure keys for any fallback or comparison service visually or via JSON without changing your default engine."),
-      action: async () => {
-        try {
-          await actions.openKeyManager?.();
-        } catch (err) {
-          notify4(String(err?.message || err), "error");
-        }
-      }
-    },
-    {
-      key: "openCustomGptRenamer",
-      label: L3("set.openCustomGptRenamer", "自定义 GPT 名称", "Custom GPT names"),
-      type: "button",
-      value: L3("btn.openCustomGptRenamer", "重命名自定义 GPT 1–3", "Rename Custom GPT 1–3"),
-      action: async () => {
-        try {
-          await actions.openCustomGptRenamer?.();
-        } catch (err) {
-          notify4(String(err?.message || err), "error");
-        }
-      }
-    },
-    ...generalFields,
-    // ════════════════════════ 3. 界面 ════════════════════════
-    {
-      key: "fontSize",
-      label: L3("set.fontSize", "译文字号 (px)", "Translation font size (px)"),
-      type: "number",
-      min: 10,
-      max: 28
-    },
-    {
-      key: "lineHeight",
-      label: L3("set.lineHeight", "译文行高", "Translation line height"),
-      type: "select",
-      options: LINE_HEIGHT_OPTIONS.map((v) => [v, v])
-    },
-    {
-      key: "reverseOrder",
-      label: L3("set.reverseOrder", "侧栏面板中译文在上、原文在下", "Show translation above source in side panel"),
-      type: "boolean"
-    },
-    {
-      key: "showSidebarRaw",
-      label: L3("set.showSidebarRaw", "侧栏显示原文框", "Show source text box in side panel"),
-      type: "boolean"
-    },
-    {
-      key: "showSidebarEngine",
-      label: L3("set.showSidebarEngine", "侧栏显示翻译服务栏", "Show service selector in side panel"),
-      type: "boolean"
-    },
-    {
-      key: "showSidebarLanguage",
-      label: L3("set.showSidebarLanguage", "侧栏显示语言切换栏", "Show language selectors in side panel"),
-      type: "boolean"
-    },
-    {
-      key: "showSidebarSettings",
-      label: L3("set.showSidebarSettings", "侧栏显示自动翻译快捷选项", "Show quick auto-translate toggles in side panel"),
-      type: "boolean"
-    },
-    {
-      key: "showSidebarConcat",
-      label: L3("set.showSidebarConcat", "侧栏显示拼接模式行", "Show concat mode controls in side panel"),
-      type: "boolean"
-    },
-    {
-      key: "showSidebarCopy",
-      label: L3("set.showSidebarCopy", "侧栏显示快捷复制行", "Show quick copy buttons in side panel"),
-      type: "boolean"
-    },
-    {
-      key: "keepPopupSize",
-      label: L3("set.keepPopupSize", "记住拖拽调整后的弹窗尺寸", "Remember resized pop-up dimensions"),
-      type: "boolean",
-      help: L3("set.keepPopupSizeHelp", "仅在手动拖拽右下角手柄后保存尺寸并持久化，不会误锁短词弹窗大小。", "Only saves dimensions after manually dragging the resize handle.")
-    },
-    // ════════════════════════ 4. 高级 ════════════════════════
-    {
-      key: "fallbackServices",
-      label: L3("set.fallbackServices", "备用翻译服务链", "Fallback services"),
-      type: "multiselect",
-      options: sentenceOpts,
-      help: L3("set.fallbackHelp", "主服务失败时按顺序回退尝试；未配密钥的服务会自动短路跳过，拒绝授权不会触发回退。", "Tried in order when the primary service fails."),
-      advanced: true
-    },
-    {
-      key: "disabledServices",
-      label: L3("set.disabledServices", "停用的服务", "Disabled services"),
-      type: "multiselect",
-      options: allServiceOpts,
-      help: L3("set.disabledServicesHelp", "勾选的服务将从快捷下拉菜单中隐藏，也不会在备用链中触发。", "Hidden from quick selectors and skipped in fallback chains."),
-      advanced: true
-    },
-    {
-      key: "stripEmptyLines",
-      label: L3("set.stripEmptyLines", "清除译文空行与 <think> 思考标签", "Strip empty lines and <think> tags"),
-      type: "boolean",
-      advanced: true
-    },
-    {
-      key: "disabledLanguages",
-      label: L3("set.disabledLanguages", "自动翻译跳过的源语言", "Disable auto-translate for source languages"),
-      type: "text",
-      placeholder: "zh,zh-CN,zh-Hans,中文",
-      help: L3("set.disabledHelp", "逗号分隔，支持语言码或中英文名称匹配；仅对自动划词生效，手动翻译始终执行。", "Comma-separated codes or names. Applies to auto-translate only."),
-      advanced: true
-    },
-    {
-      key: "resultRegex",
-      label: L3("set.resultRegex", "译文清理正则表达式", "Result cleanup regex"),
-      type: "text",
-      placeholder: "\\[.*?\\]",
-      help: L3("set.regexHelp", "全局移除匹配的冗余片段，留空禁用；内置安全长度与语法保护防止卡死。", "Global regex stripped from results. Leave empty to disable."),
-      advanced: true
-    },
-    {
-      key: "splitChar",
-      label: L3("set.splitChar", "原文/译文分隔标记", "Source/translation delimiter"),
-      type: "text",
-      placeholder: "🔤",
-      help: L3("set.splitCharHelp", "用于去套娃清洗已包含旧译文的选区文本，以及自定义笔记模板变量 {{splitChar}}。", "Strips nested old translations wrapped by this delimiter."),
-      advanced: true
-    },
-    {
-      key: "extraServices",
-      label: L3("set.extraServices", "独立对比窗口默认并发服务", "Default services for standalone comparison view"),
-      type: "multiselect",
-      options: sentenceOpts,
-      advanced: true
-    },
-    {
-      key: "cacheSize",
-      label: L3("set.cacheSize", "持久缓存最大条数", "Persistent cache size"),
-      type: "number",
-      min: 0,
-      max: 5e3,
-      advanced: true
-    },
-    {
-      key: "historySize",
-      label: L3("set.historySize", "翻译历史最大条数", "Translation history limit"),
-      type: "number",
-      min: 0,
-      max: 500,
-      advanced: true
-    },
-    {
-      key: "hotkeyTranslate",
-      label: L3("set.hotkeyTranslate", "快捷键：翻译当前选区", "Hotkey: Translate selection"),
-      type: "text",
-      placeholder: "Alt-Shift-t",
-      help: L3("set.hotkeyHelp", "留空不绑定。支持 Mod/Ctrl/Alt/Shift 组合（如 Alt-Shift-t），自动通过宿主 matchesShortcut 检测冲突。", "Leave empty to disable. Example: Alt-Shift-t. Automatically checks host shortcut conflicts."),
-      advanced: true
-    },
-    {
-      key: "hotkeyPanel",
-      label: L3("set.hotkeyPanel", "快捷键：打开翻译侧栏", "Hotkey: Open translate panel"),
-      type: "text",
-      placeholder: "Alt-Shift-p",
-      advanced: true
-    },
-    {
-      key: "hotkeyStandalone",
-      label: L3("set.hotkeyStandalone", "快捷键：打开多引擎对比窗口", "Hotkey: Open multi-engine comparison"),
-      type: "text",
-      placeholder: "Alt-Shift-w",
-      advanced: true
-    },
-    {
-      key: "clearCacheAndHistory",
-      label: L3("set.clearCacheAndHistory", "缓存与历史维护", "Cache & history maintenance"),
-      type: "button",
-      value: L3("btn.clearCacheAndHistory", "清空全部缓存与翻译历史", "Clear all cache & history"),
-      busyText: L3("btn.clearing", "清空中…", "Clearing…"),
-      advanced: true,
-      action: async () => {
-        try {
-          await actions.clearCacheAndHistory?.();
-          notify4(L3("msg.cleared", "已清空翻译缓存与历史记录", "Translation cache and history cleared"), "success");
-        } catch (err) {
-          notify4(String(err?.message || err), "error");
-        }
-      }
-    },
-    {
-      key: "openHelp",
-      label: L3("set.openHelp", "新手指南与帮助", "Help & Quick Start"),
-      type: "button",
-      value: L3("btn.openHelp", "打开使用帮助与新手指南", "Open User Guide & Help"),
-      help: L3(
-        "set.openHelpHelp",
-        "查看免密钥开箱用法、PDF/表格/TXT 划词技巧、悬浮图标与修饰键防打扰模式及常见问题。",
-        "View free-engine quick start, PDF/table/TXT tips, lightweight trigger modes, and FAQ."
-      ),
-      action: async () => {
-        try {
-          await actions.openHelp?.();
-        } catch (err) {
-          notify4(String(err?.message || err), "error");
-        }
-      }
-    },
-    {
-      key: "openSettingsCenter",
-      label: L3("set.openSettingsCenter", "墨译独立设置窗口", "InkTrans Settings Center"),
-      type: "button",
-      value: L3("btn.openSettingsCenter", "打开分标签设置窗口（支持应用 / 关窗提醒）", "Open Tabbed Settings (Apply & Unsaved Guard)"),
-      help: L3(
-        "set.openSettingsCenterHelp",
-        "提供分标签视图、各引擎一键跳转控制台、点击「应用」不关窗与未保存改动关窗确认。",
-        "Opens InkTrans's tabbed settings window with Apply-without-closing, unsaved-changes guard, and inline API console links."
-      ),
-      action: async () => {
-        try {
-          await actions.openSettingsCenter?.();
-        } catch (err) {
-          notify4(String(err?.message || err), "error");
-        }
-      }
-    },
-    {
-      key: "supportAuthor",
-      label: L3("set.supportAuthor", "支持墨译 (InkTrans)", "Support InkTrans"),
-      type: "button",
-      value: L3("btn.supportAuthor", "支持与赞助 ☕", "Support & Sponsor ☕"),
-      help: L3(
-        "set.supportAuthorHelp",
-        "墨译完全免费开源、纯本地运行且无广告，欢迎请作者喝杯咖啡或给项目点个 Star。",
-        "InkTrans is free, open-source, local-only, and ad-free. Buy the author a coffee or star the repo."
-      ),
-      action: async () => {
-        try {
-          await (actions.openSupport || actions.onOpenSupport)?.();
-        } catch (err) {
-          notify4(String(err?.message || err), "error");
-        }
-      }
-    }
-  ];
-  for (const field of schema) {
-    if (field && field.type !== "button" && !field.secret && field.value === void 0 && Object.prototype.hasOwnProperty.call(DEFAULT_SETTINGS, field.key)) {
-      field.value = Array.isArray(DEFAULT_SETTINGS[field.key]) ? [...DEFAULT_SETTINGS[field.key]] : DEFAULT_SETTINGS[field.key];
-    }
-  }
-  return schema;
-}
-
 // src/core/runtime.js
-var runtime_exports = {};
-__export(runtime_exports, {
-  createRuntime: () => createRuntime
-});
-var CACHE_STORAGE_KEY = "translation_cache";
 var HISTORY_STORAGE_KEY = "translation_history";
 var USAGE_STATS_STORAGE_KEY = "usage_stats";
 var ONBOARDING_STORAGE_KEY = "onboarding_seen";
@@ -14287,7 +14093,7 @@ var SPONSOR_MAX_LIFETIME_PROMPTS = 2;
 var MAX_QUEUE_LENGTH = 100;
 var QUEUE_TRIM_COUNT = 33;
 var STREAM_THROTTLE_MS = 60;
-var PERSIST_DEBOUNCE_MS = 450;
+var PERSIST_DEBOUNCE_MS2 = 450;
 function getLocalDayKey(ts = Date.now()) {
   const d = new Date(ts);
   const y = d.getFullYear();
@@ -14444,7 +14250,7 @@ function serviceConfigFingerprint(serviceId, cfg) {
       const ownSecret = typeof getSecretForService === "function" ? getSecretForService("llmdict", cfg) : String(cfg.secret_llmdict || "").trim();
       const resolvedBackingId = typeof resolveLlmDictService === "function" ? resolveLlmDictService(cfg, ownSecret) || "" : String(cfg.llmdictService || "").trim();
       const targetId = resolvedBackingId || String(cfg.llmdictService || "").trim();
-      const backingSecret = targetId ? typeof getSecretForService === "function" ? getSecretForService(targetId, cfg) : String(cfg[`${SECRET_KEY_PREFIX2}${targetId}`] || "").trim() : "";
+      const backingSecret = targetId ? typeof getSecretForService === "function" ? getSecretForService(targetId, cfg) : String(cfg[`${SECRET_KEY_PREFIX}${targetId}`] || "").trim() : "";
       parts.push(
         cfg.llmdictService || "",
         resolvedBackingId,
@@ -14464,9 +14270,32 @@ function serviceConfigFingerprint(serviceId, cfg) {
   }
   return parts.join("|");
 }
-function makeCacheKey({ service, isDict, from, to, raw, cfg }) {
-  const fp = isDict && service !== "llmdict" ? "dict" : serviceConfigFingerprint(service, cfg);
-  return `${service}\0${isDict ? "D" : "S"}\0${from}\0${to}\0${fp}\0${raw}`;
+function resolveCacheFingerprint({ service, isDict, cfg }) {
+  return isDict && service !== "llmdict" ? "dict" : serviceConfigFingerprint(service, cfg);
+}
+function awaitWithSignal(promise, signal, onCancel) {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    onCancel?.();
+    return Promise.reject(makeAbortError2());
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      onCancel?.();
+      reject(makeAbortError2());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (val) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(val);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
 }
 function applyStripResult(text, cfg) {
   const res = stripResult(text, {
@@ -14506,7 +14335,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
   const svc = services || services_exports;
   const listeners = /* @__PURE__ */ new Map();
   const serviceCacheMap = /* @__PURE__ */ new Map();
-  const cache = /* @__PURE__ */ new Map();
+  const inFlightRequests = /* @__PURE__ */ new Map();
   const queue = [];
   let history = [];
   let settings = normalizeSettings({}, ctx);
@@ -14521,7 +14350,6 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
   let activeAbortController = null;
   const columnAbortControllers = /* @__PURE__ */ new Map();
   const activeTimers = /* @__PURE__ */ new Set();
-  let cachePersistTimer = null;
   let historyPersistTimer = null;
   let currentAudio = null;
   let currentBlobUrl = null;
@@ -14555,6 +14383,21 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
       activeTimers.delete(id);
     }
   };
+  const resolveServiceCostTier = (serviceId) => {
+    const def = typeof svc.getService === "function" ? svc.getService(serviceId) : null;
+    if (!def) return 0;
+    if (def.needsSecret || def.group >= 2) return 2;
+    if (def.requireExternalConfig || def.group === 1) return 1;
+    return 0;
+  };
+  const translationCache = createTranslationCache({
+    ctx,
+    resolveTier: resolveServiceCostTier,
+    normalizeLangCode,
+    guessLanguage,
+    scheduleTimer,
+    cancelTimer
+  });
   const on = (event, fn) => {
     if (typeof fn !== "function") return () => {
     };
@@ -14598,27 +14441,6 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     } catch {
     }
   };
-  const persistCacheNow = async () => {
-    cancelTimer(cachePersistTimer);
-    cachePersistTimer = null;
-    if (!ctx?.storage?.set) return;
-    try {
-      const entries = [];
-      for (const [k, v] of cache.entries()) {
-        entries.push([k, v]);
-      }
-      await ctx.storage.set(CACHE_STORAGE_KEY, entries);
-    } catch {
-    }
-  };
-  const schedulePersistCache = () => {
-    if (disposed || !ctx?.storage?.set) return;
-    cancelTimer(cachePersistTimer);
-    cachePersistTimer = scheduleTimer(() => {
-      cachePersistTimer = null;
-      void persistCacheNow();
-    }, PERSIST_DEBOUNCE_MS);
-  };
   const persistHistoryNow = async () => {
     cancelTimer(historyPersistTimer);
     historyPersistTimer = null;
@@ -14634,15 +14456,13 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     historyPersistTimer = scheduleTimer(() => {
       historyPersistTimer = null;
       void persistHistoryNow();
-    }, PERSIST_DEBOUNCE_MS);
+    }, PERSIST_DEBOUNCE_MS2);
   };
-  const pruneCache = (maxSize = settings.cacheSize) => {
-    const limit = Math.max(0, Number(maxSize) || 0);
-    while (cache.size > limit) {
-      const oldestKey = cache.keys().next().value;
-      if (oldestKey === void 0) break;
-      cache.delete(oldestKey);
-    }
+  const syncCachePolicy = (cfgObj = settings) => {
+    translationCache.configure({
+      maxSize: cfgObj.cacheSize,
+      ttlDays: cfgObj.cacheTtlDays
+    });
   };
   const pruneHistory = (maxSize = settings.historySize) => {
     const limit = Math.max(0, Number(maxSize) || 0);
@@ -14650,19 +14470,14 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
       history = history.slice(0, limit);
     }
   };
-  const loadPersistedDataOnce = async () => {
+  const loadPersistedDataOnce = async (cfgForInit = settings) => {
     if (storageLoaded || !ctx?.storage?.get) return;
     storageLoaded = true;
     try {
-      const savedCache = await ctx.storage.get(CACHE_STORAGE_KEY);
-      if (Array.isArray(savedCache)) {
-        for (const item of savedCache) {
-          if (Array.isArray(item) && typeof item[0] === "string" && item[1] && typeof item[1] === "object") {
-            cache.set(item[0], item[1]);
-          }
-        }
-        pruneCache(settings.cacheSize);
-      }
+      await translationCache.load({
+        maxSize: cfgForInit.cacheSize,
+        ttlDays: cfgForInit.cacheTtlDays
+      });
     } catch {
     }
     try {
@@ -14711,7 +14526,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     usagePersistTimer = scheduleTimer(() => {
       usagePersistTimer = null;
       void persistUsageNow();
-    }, PERSIST_DEBOUNCE_MS);
+    }, PERSIST_DEBOUNCE_MS2);
   };
   const setSupporterFlag = async (val = true) => {
     supporterFlag = Boolean(val);
@@ -14834,11 +14649,25 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     schedulePersistHistory();
     emit("history", history);
   };
-  const clearCache = async () => {
-    cache.clear();
+  const clearCache = async (opts = {}) => {
     serviceCacheMap.clear();
-    await persistCacheNow();
-    emit("cache", { size: 0 });
+    await translationCache.clear(opts);
+    emit("cache", translationCache.getStats());
+  };
+  const getCacheStats = () => translationCache.getStats();
+  const pruneExpiredCache = async () => {
+    const res = await translationCache.pruneExpiredNow();
+    emit("cache", translationCache.getStats());
+    return res;
+  };
+  const exportCacheJson = () => translationCache.exportJson();
+  const importCacheJson = async (jsonStr) => {
+    const res = await translationCache.importJson(jsonStr);
+    emit("cache", translationCache.getStats());
+    return res;
+  };
+  const flushCacheNow = async () => {
+    await translationCache.persistNow();
   };
   const clearHistory = async () => {
     history = [];
@@ -14864,10 +14693,10 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     const seq = ++readSeq;
     const next = hydrated ? normalizeSettings(await ctx?.settings?.get?.() || {}, ctx) : await hydrateDefaultSettings(ctx);
     hydrated = true;
-    await loadPersistedDataOnce();
+    await loadPersistedDataOnce(next);
     if (seq !== readSeq || disposed) return settings;
     settings = next;
-    pruneCache(settings.cacheSize);
+    syncCachePolicy(settings);
     pruneHistory(settings.historySize);
     emit("settings", settings);
     return settings;
@@ -14883,7 +14712,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
       await ctx.settings.set(cleanPatch);
     }
     settings = normalizeSettings({ ...settings, ...cleanPatch }, ctx);
-    pruneCache(settings.cacheSize);
+    syncCachePolicy(settings);
     pruneHistory(settings.historySize);
     emit("settings", settings);
     return settings;
@@ -14899,7 +14728,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
         if (depth >= 3) {
           throw new Error("Maximum nested service call depth exceeded");
         }
-        const secret = subReq?.secret !== void 0 ? subReq.secret : typeof svc.getSecretForService === "function" ? svc.getSecretForService(targetId, cfg) : cfg[`${SECRET_KEY_PREFIX2}${targetId}`] || "";
+        const secret = subReq?.secret !== void 0 ? subReq.secret : typeof svc.getSecretForService === "function" ? svc.getSecretForService(targetId, cfg) : cfg[`${SECRET_KEY_PREFIX}${targetId}`] || "";
         return svc.executeService(
           targetId,
           { ...subReq, secret, settings: subReq?.settings || cfg },
@@ -14915,7 +14744,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     }
     const def = typeof svc.getService === "function" ? svc.getService(serviceId) : null;
     if (!def?.needsSecret) return true;
-    const sec = String(cfg[`${SECRET_KEY_PREFIX2}${serviceId}`] || "").trim();
+    const sec = String(cfg[`${SECRET_KEY_PREFIX}${serviceId}`] || "").trim();
     return Boolean(sec);
   };
   const checkServiceDisabled = (serviceId, cfg) => {
@@ -15078,41 +14907,100 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
         });
         continue;
       }
-      const cacheKey = !isBatch && !opts.noCache && cfg.cacheSize > 0 ? makeCacheKey({
+      const cacheFp = resolveCacheFingerprint({
         service: cand.id,
         isDict: cand.isDict,
-        from,
-        to,
-        raw: cand.isDict ? cand.word : raw,
         cfg
-      }) : null;
-      if (cacheKey && cache.has(cacheKey)) {
-        const hit = cache.get(cacheKey);
-        cache.delete(cacheKey);
-        cache.set(cacheKey, hit);
-        return {
-          status: "done",
-          skipped: false,
-          text: hit.text || "",
-          dict: hit.dict || null,
+      });
+      const cacheRaw = cand.isDict ? cand.word : raw;
+      const canReadCache = !opts.noCache && cfg.cacheSize > 0;
+      const canWriteCache = !opts.skipCacheWrite && cfg.cacheSize > 0;
+      if (!isBatch && canReadCache) {
+        const hit = translationCache.get({
           service: cand.id,
-          requestedService: primarySvcId,
+          isDict: cand.isDict,
           from,
           to,
-          detectedFrom: hit.detectedFrom || null,
-          fallbackUsed: !cand.isDict && cand.id !== primarySvcId,
-          fromCache: true,
-          isDict: Boolean(hit.dict)
-        };
+          fp: cacheFp,
+          raw: cacheRaw
+        });
+        if (hit) {
+          return {
+            status: "done",
+            skipped: false,
+            text: hit.text || "",
+            dict: hit.dict || null,
+            service: cand.id,
+            requestedService: primarySvcId,
+            from,
+            to,
+            detectedFrom: hit.detectedFrom || null,
+            fallbackUsed: !cand.isDict && cand.id !== primarySvcId,
+            fromCache: true,
+            cacheHitCount: hit.hitCount || 1,
+            isDict: Boolean(hit.dict)
+          };
+        }
       }
+      let batchCachedTexts = null;
+      let batchMissIndices = null;
+      let batchDetectedFrom = null;
+      let batchCacheHits = 0;
+      if (isBatch && !cand.isDict && rawTexts && canReadCache) {
+        batchCachedTexts = new Array(rawTexts.length);
+        batchMissIndices = [];
+        for (let i = 0; i < rawTexts.length; i++) {
+          const segRaw = rawTexts[i];
+          if (!segRaw) {
+            batchCachedTexts[i] = "";
+            continue;
+          }
+          const segHit = translationCache.get({
+            service: cand.id,
+            isDict: false,
+            from,
+            to,
+            fp: cacheFp,
+            raw: segRaw
+          });
+          if (segHit) {
+            batchCachedTexts[i] = segHit.text || "";
+            batchCacheHits++;
+            if (!batchDetectedFrom && segHit.detectedFrom) {
+              batchDetectedFrom = segHit.detectedFrom;
+            }
+          } else {
+            batchMissIndices.push(i);
+          }
+        }
+        if (batchMissIndices.length === 0) {
+          return {
+            status: "done",
+            skipped: false,
+            text: batchCachedTexts.join("\n"),
+            texts: batchCachedTexts,
+            dict: null,
+            service: cand.id,
+            requestedService: primarySvcId,
+            from,
+            to,
+            detectedFrom: batchDetectedFrom,
+            fallbackUsed: cand.id !== primarySvcId,
+            fromCache: true,
+            cacheHits: batchCacheHits,
+            isDict: false
+          };
+        }
+      }
+      const activeBatchRawList = isBatch && !cand.isDict && rawTexts ? batchMissIndices ? batchMissIndices.map((idx) => rawTexts[idx]) : rawTexts : null;
       let payloadText = cand.isDict ? cand.word : raw;
-      let payloadTexts = rawTexts;
+      let payloadTexts = activeBatchRawList;
       let singleTokens = null;
       let batchTokens = null;
       if (!cand.isDict && useProtect) {
-        if (isBatch && rawTexts) {
+        if (isBatch && activeBatchRawList) {
           batchTokens = [];
-          payloadTexts = rawTexts.map((seg) => {
+          payloadTexts = activeBatchRawList.map((seg) => {
             const p = protectMarkdown(seg);
             batchTokens.push(p.tokens);
             return p.text;
@@ -15123,26 +15011,83 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           payloadText = p.text;
           singleTokens = p.tokens;
         }
+      } else if (isBatch && !cand.isDict && activeBatchRawList) {
+        payloadText = activeBatchRawList.join("\n");
       }
-      const secret = typeof svc.getSecretForService === "function" ? svc.getSecretForService(cand.id, cfg) : String(cfg[`${SECRET_KEY_PREFIX2}${cand.id}`] || "").trim();
+      const secret = typeof svc.getSecretForService === "function" ? svc.getSecretForService(cand.id, cfg) : String(cfg[`${SECRET_KEY_PREFIX}${cand.id}`] || "").trim();
       const wrappedOnStream = !cand.isDict && !isBatch && cfg.llmStream && typeof opts.onStream === "function" ? (partialText) => {
         if (opts.signal?.aborted) return;
         const restored = singleTokens ? restoreMarkdown(String(partialText ?? ""), singleTokens) : String(partialText ?? "");
         opts.onStream(restored);
       } : void 0;
-      const req = {
-        text: payloadText,
-        texts: isBatch && !cand.isDict ? payloadTexts : void 0,
+      const canCoalesce = !isBatch && !opts.noCache && !opts.overrideSettings && !wrappedOnStream && !(cfg.attachDocContext && opts.docContext) && cfg.cacheSize > 0;
+      const inFlightKey = canCoalesce ? buildCacheKey({
+        service: cand.id,
+        isDict: cand.isDict,
         from,
         to,
-        secret,
-        settings: cfg,
-        signal: opts.signal,
-        onStream: wrappedOnStream,
-        docContext: cfg.attachDocContext ? opts.docContext : void 0
-      };
+        fp: cacheFp,
+        normRaw: normalizeCacheText(cacheRaw)
+      }) : null;
       try {
-        const res = await svc.executeService(cand.id, req, env);
+        let res;
+        if (inFlightKey && inFlightRequests.has(inFlightKey)) {
+          const shared = inFlightRequests.get(inFlightKey);
+          shared.waiters++;
+          res = await awaitWithSignal(shared.promise, opts.signal, () => {
+            shared.waiters--;
+            if (shared.waiters <= 0) {
+              try {
+                shared.ac.abort();
+              } catch {
+              }
+            }
+          });
+        } else if (inFlightKey) {
+          const sharedAc = new AbortController();
+          const sharedReq = {
+            text: payloadText,
+            texts: void 0,
+            from,
+            to,
+            secret,
+            settings: cfg,
+            signal: sharedAc.signal,
+            onStream: void 0,
+            docContext: cfg.attachDocContext ? opts.docContext : void 0
+          };
+          const sharedPromise = Promise.resolve().then(() => svc.executeService(cand.id, sharedReq, env));
+          const shared = { promise: sharedPromise, ac: sharedAc, waiters: 1 };
+          inFlightRequests.set(inFlightKey, shared);
+          sharedPromise.finally(() => {
+            if (inFlightRequests.get(inFlightKey) === shared) {
+              inFlightRequests.delete(inFlightKey);
+            }
+          }).catch(() => {
+          });
+          res = await awaitWithSignal(sharedPromise, opts.signal, () => {
+            shared.waiters--;
+            if (shared.waiters <= 0) {
+              try {
+                shared.ac.abort();
+              } catch {
+              }
+            }
+          });
+        } else {
+          const req = {
+            text: payloadText,
+            texts: isBatch && !cand.isDict ? payloadTexts : void 0,
+            from,
+            to,
+            secret,
+            settings: cfg,
+            signal: opts.signal,
+            onStream: wrappedOnStream,
+            docContext: cfg.attachDocContext ? opts.docContext : void 0
+          };
+          res = await svc.executeService(cand.id, req, env);
+        }
         if (opts.signal?.aborted) {
           throw makeAbortError2();
         }
@@ -15169,26 +15114,75 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
             fromCache: false,
             isDict: Boolean(res.dict)
           };
-          if (cacheKey && cfg.cacheSize > 0) {
-            cache.set(cacheKey, {
+          if (canWriteCache) {
+            translationCache.set({
+              service: cand.id,
+              isDict: true,
+              from,
+              to,
+              fp: cacheFp,
+              raw: cacheRaw,
               text: out2.text,
               dict: out2.dict,
               detectedFrom: out2.detectedFrom
             });
-            pruneCache(cfg.cacheSize);
-            schedulePersistCache();
           }
           return out2;
         }
         let finalText = "";
         let finalTexts;
         if (isBatch && Array.isArray(res?.texts)) {
-          finalTexts = res.texts.map((item, idx) => {
+          const translatedSlice = res.texts.map((item, idx) => {
             const restored = batchTokens?.[idx] ? restoreMarkdown(String(item ?? ""), batchTokens[idx]) : String(item ?? "");
             return applyStripResult(restored, cfg);
           });
+          if (batchMissIndices && batchCachedTexts) {
+            if (translatedSlice.length !== batchMissIndices.length) {
+              throw new Error(L3("err.batchMismatch", "批量翻译返回句数不匹配", "Batch translation count mismatch"));
+            }
+            for (let j = 0; j < batchMissIndices.length; j++) {
+              const origIdx = batchMissIndices[j];
+              batchCachedTexts[origIdx] = translatedSlice[j];
+              if (canWriteCache && rawTexts[origIdx] && translatedSlice[j]) {
+                translationCache.set({
+                  service: cand.id,
+                  isDict: false,
+                  from,
+                  to,
+                  fp: cacheFp,
+                  raw: rawTexts[origIdx],
+                  text: translatedSlice[j],
+                  dict: null,
+                  detectedFrom: res?.detectedFrom || batchDetectedFrom || null
+                });
+              }
+            }
+            finalTexts = batchCachedTexts;
+          } else {
+            finalTexts = translatedSlice;
+            if (canWriteCache && rawTexts && finalTexts.length === rawTexts.length) {
+              for (let i = 0; i < rawTexts.length; i++) {
+                if (rawTexts[i] && finalTexts[i]) {
+                  translationCache.set({
+                    service: cand.id,
+                    isDict: false,
+                    from,
+                    to,
+                    fp: cacheFp,
+                    raw: rawTexts[i],
+                    text: finalTexts[i],
+                    dict: null,
+                    detectedFrom: res?.detectedFrom || null
+                  });
+                }
+              }
+            }
+          }
           finalText = finalTexts.join("\n");
         } else {
+          if (isBatch && batchMissIndices && batchCachedTexts) {
+            throw new Error(L3("err.batchMismatch", "批量翻译未返回逐句数组", "Batch translation did not return texts array"));
+          }
           const rawTranslated = String(res?.text ?? "");
           const restored = singleTokens ? restoreMarkdown(rawTranslated, singleTokens) : rawTranslated;
           finalText = applyStripResult(restored, cfg);
@@ -15223,19 +15217,24 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           requestedService: primarySvcId,
           from,
           to,
-          detectedFrom: res?.detectedFrom || null,
+          detectedFrom: res?.detectedFrom || batchDetectedFrom || null,
           fallbackUsed: cand.id !== primarySvcId,
           fromCache: false,
+          cacheHits: isBatch ? batchCacheHits : 0,
           isDict: false
         };
-        if (cacheKey && cfg.cacheSize > 0) {
-          cache.set(cacheKey, {
+        if (!isBatch && canWriteCache) {
+          translationCache.set({
+            service: cand.id,
+            isDict: false,
+            from,
+            to,
+            fp: cacheFp,
+            raw: cacheRaw,
             text: out.text,
             dict: null,
             detectedFrom: out.detectedFrom
           });
-          pruneCache(cfg.cacheSize);
-          schedulePersistCache();
         }
         return out;
       } catch (err) {
@@ -15628,6 +15627,8 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
               task.service = batchRes.service || task.requestedService;
               task.detectedFrom = batchRes.detectedFrom || null;
               task.fallbackUsed = Boolean(batchRes.fallbackUsed);
+              task.fromCache = Boolean(batchRes.fromCache);
+              task.cacheHitCount = batchRes.cacheHits || 0;
               task.status = "done";
               task.mode = "bySentence";
               batchSucceeded = true;
@@ -15654,6 +15655,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
               emit("task", task);
             }
           };
+          let seqCacheHits = 0;
           for (let i = 0; i < segments.length; i++) {
             if (seq !== runSeq || currentTask !== task || signal.aborted) return task;
             const pair = task.pairs[i];
@@ -15673,6 +15675,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
               if (seq !== runSeq || currentTask !== task || signal.aborted) return task;
               pair.dst = r.skipped ? "" : r.text || "";
               pair.status = "done";
+              if (r.fromCache) seqCacheHits++;
               task.service = r.service || task.service;
               if (!task.detectedFrom && r.detectedFrom) task.detectedFrom = r.detectedFrom;
               if (r.fallbackUsed) task.fallbackUsed = true;
@@ -15690,6 +15693,8 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           if (seq !== runSeq || currentTask !== task || signal.aborted) return task;
           task.result = task.pairs.map((p) => (p.dst || "") + (p.sep || "")).join("");
           task.mode = "bySentence";
+          task.fromCache = segments.length > 0 && seqCacheHits === segments.length;
+          task.cacheHitCount = seqCacheHits;
           const failedCount = task.partialErrors.length;
           if (failedCount === task.pairs.length) {
             task.status = "error";
@@ -15733,6 +15738,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           if (r.to) task.to = r.to;
           task.fallbackUsed = Boolean(r.fallbackUsed);
           task.fromCache = Boolean(r.fromCache);
+          task.cacheHitCount = r.cacheHitCount || 0;
           task.mode = r.dict ? "dict" : "sentence";
         }
       }
@@ -15933,7 +15939,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
   } = {}) => {
     const source = String(content ?? "");
     if (!source.trim()) {
-      return { output: source, translatedBlocks: 0, failedBlocks: 0 };
+      return { output: source, translatedBlocks: 0, failedBlocks: 0, cacheHits: 0 };
     }
     const blocks = parseMarkdownBlocks(source);
     const hasEmbeddedNewlines = blocks.length > 1 && blocks.slice(0, -1).some((b) => typeof b.raw === "string" && b.raw.endsWith("\n"));
@@ -15943,6 +15949,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
     let completed = 0;
     let translatedBlocks = 0;
     let failedBlocks = 0;
+    let cacheHits = 0;
     const isPureMode = mode === "replace" || mode === "translated" || mode === "pure";
     const outputParts = [];
     const emitProgress = () => {
@@ -15952,6 +15959,7 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
           total: translatableTotal,
           translatedBlocks,
           failedBlocks,
+          cacheHits,
           percent: translatableTotal > 0 ? Math.round(completed / translatableTotal * 100) : 100
         });
       } catch {
@@ -15987,6 +15995,9 @@ function createRuntime({ ctx, http, services, i18n } = {}) {
         });
         const translated = String(res?.text ?? "").trim();
         completed++;
+        if (res?.fromCache) {
+          cacheHits++;
+        }
         if (translated) {
           translatedBlocks++;
           if (isPureMode) {
@@ -16015,7 +16026,7 @@ ${quoted}${trail}`);
       emitProgress();
     }
     const output = hasEmbeddedNewlines ? outputParts.join("") : outputParts.join("\n");
-    return { output, translatedBlocks, failedBlocks };
+    return { output, translatedBlocks, failedBlocks, cacheHits };
   };
   const testService = async (serviceId, overrideSettings) => {
     const t0 = Date.now();
@@ -16028,7 +16039,7 @@ ${quoted}${trail}`);
       return { ok: false, elapsedMs: 0, error: `Unknown service: ${id}` };
     }
     const mergedCfg = normalizeSettings({ ...settings, ...overrideSettings || {} }, ctx);
-    const secret = typeof svc.getSecretForService === "function" ? svc.getSecretForService(id, mergedCfg) : String(mergedCfg[`${SECRET_KEY_PREFIX2}${id}`] || "").trim();
+    const secret = typeof svc.getSecretForService === "function" ? svc.getSecretForService(id, mergedCfg) : String(mergedCfg[`${SECRET_KEY_PREFIX}${id}`] || "").trim();
     if (typeof svc.validateServiceSecret === "function") {
       const check = svc.validateServiceSecret(id, secret, mergedCfg);
       if (check && check.valid === false) {
@@ -16055,6 +16066,7 @@ ${quoted}${trail}`);
         allowFallback: false,
         forceUnconfigured: true,
         noCache: true,
+        skipCacheWrite: true,
         auto: false,
         overrideSettings: mergedCfg
       });
@@ -16089,16 +16101,22 @@ ${quoted}${trail}`);
     disposed = true;
     cancelActiveTask();
     stopAudio();
+    for (const shared of inFlightRequests.values()) {
+      try {
+        shared.ac.abort();
+      } catch {
+      }
+    }
+    inFlightRequests.clear();
+    translationCache.dispose();
     for (const id of [...activeTimers]) {
       clearTimeout(id);
     }
     activeTimers.clear();
-    cachePersistTimer = null;
     historyPersistTimer = null;
     usagePersistTimer = null;
     listeners.clear();
     serviceCacheMap.clear();
-    cache.clear();
     queue.length = 0;
     currentTask = null;
   };
@@ -16137,6 +16155,11 @@ ${quoted}${trail}`);
     setConcatMode,
     clearCurrentTask,
     clearCache,
+    getCacheStats,
+    pruneExpiredCache,
+    exportCacheJson,
+    importCacheJson,
+    flushCacheNow,
     clearHistory,
     removeHistoryItem,
     searchHistory,
@@ -19174,6 +19197,10 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
   let layoutRafId = null;
   let overflowRafId = null;
   let bodyResizeObserver = null;
+  let activeFontSize = null;
+  let pendingFontSizeToSave = null;
+  let fontZoomSaveTimer = null;
+  let fontHudTimer = null;
   try {
     readingMode = Boolean(ctx?.ui?.viewMode?.()?.reading);
   } catch {
@@ -19622,7 +19649,13 @@ function createPopupController({ ctx, rt, services, i18n, actions = {} } = {}) {
     title: L2(i18n, "popup.resizeHint", "拖拽调整弹窗大小", "Drag to resize popup"),
     aria: { hidden: "true" }
   });
-  popupEl.append(headEl, drawerEl, rawWrapEl, bodyWrapEl, footEl, moreMenuEl, resizeHandleEl);
+  const fontHudEl = el("div", {
+    class: "mzt-font-hud",
+    role: "status",
+    aria: { live: "polite" },
+    hidden: true
+  });
+  popupEl.append(headEl, drawerEl, rawWrapEl, bodyWrapEl, footEl, moreMenuEl, resizeHandleEl, fontHudEl);
   layerEl.appendChild(popupEl);
   if (document.body) {
     document.body.appendChild(layerEl);
@@ -20091,6 +20124,20 @@ ${res}`, i18n);
       );
     }
     cacheBadgeEl.style.display = task?.fromCache ? "" : "none";
+    if (task?.fromCache) {
+      const hits = Number(task.cacheHitCount) || 0;
+      cacheBadgeEl.title = hits > 1 ? L2(
+        i18n,
+        "badge.cacheHitsTip",
+        `命中长效缓存（已复用 ${hits} 次 · 零 API 消耗）`,
+        `Long-term cache hit (reused ${hits}x · 0 API cost)`
+      ) : L2(
+        i18n,
+        "badge.cacheTip",
+        "命中长效缓存（零 API 消耗 · 瞬时响应）",
+        "Long-term cache hit (0 API cost · instant)"
+      );
+    }
   }
   function updateSelectors(task) {
     const cfg = getSettings();
@@ -20150,6 +20197,77 @@ ${res}`, i18n);
       }
     }
   }
+  function getEffectiveFontSize() {
+    if (Number.isFinite(activeFontSize)) {
+      return clamp(Math.round(activeFontSize), MIN_FONT_SIZE, MAX_FONT_SIZE);
+    }
+    const n = Number(getSettings().fontSize);
+    return Number.isFinite(n) ? clamp(Math.round(n), MIN_FONT_SIZE, MAX_FONT_SIZE) : 13;
+  }
+  function applyFontSizeInPlace(size) {
+    const px = `${size}px`;
+    const targets = resultSlotEl.querySelectorAll(".mzt-result, .mzt-dict, .mzt-pairs, .mzt-pair-dst");
+    for (const node of targets) {
+      node.style.fontSize = px;
+    }
+    rawEditorEl.style.fontSize = px;
+    if (lastStreamState) {
+      lastStreamState.fontSize = size;
+    }
+  }
+  function showFontHud(size, atBoundary = false) {
+    const suffix = atBoundary && size <= MIN_FONT_SIZE ? L2(i18n, "popup.fontMin", " · 最小", " · Min") : atBoundary && size >= MAX_FONT_SIZE ? L2(i18n, "popup.fontMax", " · 最大", " · Max") : "";
+    fontHudEl.textContent = `${size}px${suffix}`;
+    fontHudEl.hidden = false;
+    fontHudEl.classList.add("is-visible");
+    if (fontHudTimer !== null) clearTimeout(fontHudTimer);
+    fontHudTimer = setTimeout(() => {
+      fontHudTimer = null;
+      if (disposed) return;
+      fontHudEl.classList.remove("is-visible");
+      fontHudEl.hidden = true;
+    }, 950);
+  }
+  function flushPendingFontSizeSave() {
+    if (fontZoomSaveTimer !== null) {
+      clearTimeout(fontZoomSaveTimer);
+      fontZoomSaveTimer = null;
+    }
+    if (pendingFontSizeToSave === null) return;
+    const targetSize = pendingFontSizeToSave;
+    pendingFontSizeToSave = null;
+    if (typeof rt?.saveSettings === "function" && Number(getSettings().fontSize) !== targetSize) {
+      Promise.resolve(rt.saveSettings({ fontSize: targetSize })).catch(() => {
+      });
+    }
+  }
+  function onPopupWheel(e) {
+    if (!visible || disposed) return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const dy = Number(e.deltaY);
+    if (!Number.isFinite(dy) || dy === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    lastInsideInteractionTs = Date.now();
+    const cur = getEffectiveFontSize();
+    const step = dy < 0 ? 1 : -1;
+    const next = clamp(cur + step, MIN_FONT_SIZE, MAX_FONT_SIZE);
+    const atBoundary = next === cur;
+    activeFontSize = next;
+    applyFontSizeInPlace(next);
+    showFontHud(next, atBoundary);
+    scheduleLayoutAdjust();
+    updateOverflowState();
+    if (next !== Number(getSettings().fontSize)) {
+      pendingFontSizeToSave = next;
+      if (fontZoomSaveTimer !== null) clearTimeout(fontZoomSaveTimer);
+      fontZoomSaveTimer = setTimeout(() => {
+        fontZoomSaveTimer = null;
+        flushPendingFontSizeSave();
+      }, 260);
+    }
+  }
+  popupEl.addEventListener("wheel", onPopupWheel, { passive: false });
   function updateManualAndResult(task) {
     const cfg = getSettings();
     const isWaiting = task?.status === "waiting";
@@ -20163,12 +20281,15 @@ ${res}`, i18n);
     }
     resultSlotEl.style.display = "";
     const rtl = Boolean(task?.to && isRtlLang(task.to));
-    const fontSize = cfg.fontSize || 13;
+    const fontSize = getEffectiveFontSize();
     const lineHeight = cfg.lineHeight || "1.6";
     const isStreaming = Boolean(task) && (task.status === "streaming" || task.status === "loading" && Boolean(task.result) || task.streaming === true) && !(Array.isArray(task.pairs) && task.pairs.length > 0);
-    if (isStreaming && lastStreamState && lastStreamState.taskId === task.id && lastStreamState.rtl === rtl && lastStreamState.fontSize === fontSize && lastStreamState.lineHeight === lineHeight) {
+    if (isStreaming && lastStreamState && lastStreamState.taskId === task.id && lastStreamState.rtl === rtl && lastStreamState.lineHeight === lineHeight) {
       const cursorEl = resultSlotEl.querySelector(".mzt-streaming-cursor");
       if (cursorEl) {
+        if (lastStreamState.fontSize !== fontSize) {
+          applyFontSizeInPlace(fontSize);
+        }
         const nextText = String(task.result ?? "");
         if (cursorEl.textContent !== nextText) {
           cursorEl.textContent = nextText;
@@ -20189,13 +20310,15 @@ ${res}`, i18n);
       task?.result || "",
       buildDictFingerprint(task?.dict),
       buildPairsFingerprint(task?.pairs),
-      fontSize,
       lineHeight,
       cfg.showPlayBtn ? "1" : "0",
       cfg.dictProgressiveDisclosure !== false ? "1" : "0",
       detectIsZh2(i18n) ? "zh" : "en"
     ].join("");
-    if (resultSig === lastResultSig) return;
+    if (resultSig === lastResultSig) {
+      applyFontSizeInPlace(fontSize);
+      return;
+    }
     lastResultSig = resultSig;
     const rendered = renderTaskResultContent(task, {
       i18n,
@@ -20660,6 +20783,10 @@ ${res}`, i18n);
   const unsubSettings = typeof rt?.on === "function" ? rt.on("settings", () => {
     if (disposed) return;
     lastSvcSig = "";
+    if (pendingFontSizeToSave === null) {
+      const cfgFs = Number(getSettings().fontSize);
+      activeFontSize = Number.isFinite(cfgFs) ? clamp(Math.round(cfgFs), MIN_FONT_SIZE, MAX_FONT_SIZE) : null;
+    }
     if (visible) {
       update(currentTask);
       if (getSettings().keepPopupSize && userResizedSize && !sessionResized) {
@@ -20746,6 +20873,13 @@ ${res}`, i18n);
     stopActiveDrag();
     stopActiveResize();
     closeMoreMenu();
+    flushPendingFontSizeSave();
+    if (fontHudTimer !== null) {
+      clearTimeout(fontHudTimer);
+      fontHudTimer = null;
+    }
+    fontHudEl.classList.remove("is-visible");
+    fontHudEl.hidden = true;
     if (drawerExpanded) {
       drawerExpanded = false;
       drawerEl.hidden = true;
@@ -20924,6 +21058,15 @@ ${res}`, i18n);
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = null;
     }
+    if (fontZoomSaveTimer !== null) {
+      clearTimeout(fontZoomSaveTimer);
+      fontZoomSaveTimer = null;
+    }
+    pendingFontSizeToSave = null;
+    if (fontHudTimer !== null) {
+      clearTimeout(fontHudTimer);
+      fontHudTimer = null;
+    }
     if (layoutRafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(layoutRafId);
       layoutRafId = null;
@@ -20939,6 +21082,7 @@ ${res}`, i18n);
       }
       bodyResizeObserver = null;
     }
+    popupEl.removeEventListener("wheel", onPopupWheel, false);
     bodyEl.removeEventListener("scroll", onBodyScroll);
     headEl.removeEventListener("mousedown", onHeadMouseDown);
     resizeHandleEl.removeEventListener("mousedown", onResizeMouseDown);
@@ -23950,9 +24094,9 @@ function openInkTransSettingsDialog({
   openConfirmDialog,
   openKeyManager,
   openCustomGptRenamer,
+  openCacheTransferDialog,
   openHelpDialog,
   openSupportDialog: openSupportDialog2,
-  openNativeSettings,
   initialTab = "services"
 }) {
   const isZh = () => {
@@ -24002,8 +24146,9 @@ function openInkTransSettingsDialog({
     syncDirtyUi();
     try {
       await rt.saveSettings(diff);
-      initialSnapshotRef.value = cloneValues(normalizeSettings({ ...rt.settings, ...draft }, ctx));
-      Object.assign(draft, cloneValues(initialSnapshotRef.value));
+      const latest = cloneValues(normalizeSettings(rt.settings, ctx));
+      initialSnapshotRef.value = latest;
+      Object.assign(draft, cloneValues(latest));
       notifyPlugin(
         ctx,
         closeAfter ? T("设置已保存", "Settings saved") : T("已应用设置（窗口保持打开）", "Settings applied"),
@@ -24141,7 +24286,7 @@ function openInkTransSettingsDialog({
     return makeRow({ label, help, control: ta, stacked: true });
   };
   const makeSecretInput = (serviceId, label, placeholder, help) => {
-    const key = `${SECRET_KEY_PREFIX2}${serviceId}`;
+    const key = `${SECRET_KEY_PREFIX}${serviceId}`;
     const input = el("input", {
       type: "password",
       class: "mzt-input mzt-grow",
@@ -24225,7 +24370,7 @@ function openInkTransSettingsDialog({
           })
         );
       } else {
-        const hasKey = Boolean(String(draft[`${SECRET_KEY_PREFIX2}${svcId}`] || "").trim());
+        const hasKey = Boolean(String(draft[`${SECRET_KEY_PREFIX}${svcId}`] || "").trim());
         titleGroup.appendChild(
           el("span", {
             class: hasKey ? "mzt-badge mzt-badge-free" : "mzt-badge mzt-badge-fallback",
@@ -24358,7 +24503,16 @@ function openInkTransSettingsDialog({
           )
         );
       }
-      if (svcId === "mymemory") {
+      if (svcId === "cnki") {
+        dynamicEngineBox.appendChild(
+          makeTextInput("cnkiRegex", T("CNKI 广告清理正则", "CNKI cleanup regex"), {
+            placeholder: "(查看名企职位.+?https://dict\\.cnki\\.net[a-zA-Z./]+\\.html?)"
+          })
+        );
+        dynamicEngineBox.appendChild(
+          makeToggle("cnkiUseSplit", T("CNKI 长文本自动分块（≤800 字）", "Split long text for CNKI (<=800 chars)"))
+        );
+      } else if (svcId === "mymemory") {
         dynamicEngineBox.appendChild(
           makeTextInput("mymemoryEmail", T("MyMemory 邮箱（可选）", "MyMemory email (optional)"), {
             placeholder: "you@example.com",
@@ -24389,20 +24543,87 @@ function openInkTransSettingsDialog({
         dynamicEngineBox.appendChild(makeTextInput("nllbServeEndpoint", "nllb-serve URL", { placeholder: "http://localhost:6060" }));
       } else if (svcId === "pot") {
         dynamicEngineBox.appendChild(makeTextInput("potPort", T("Pot 本地监听端口", "Pot local port"), { isNumber: true, min: 1, max: 65535 }));
+      } else if (svcId === "youdaozhiyun") {
+        dynamicEngineBox.appendChild(
+          makeSelect(
+            "youdaozhiyunDomain",
+            T("有道智云翻译领域", "Youdao Zhiyun domain"),
+            YOUDAO_DOMAINS.map(([v, zh, en]) => [v, T(zh, en)])
+          )
+        );
+      } else if (svcId === "youdaozhiyunllm") {
+        dynamicEngineBox.appendChild(
+          makeSelect("youdaozhiyunllmModel", T("子曰模型版本", "Youdao LLM model"), [
+            ["0", T("子曰 Pro-14B (0)", "Pro-14B (0)")],
+            ["3", T("子曰 Lite-1.5B (3)", "Lite-1.5B (3)")]
+          ])
+        );
+        dynamicEngineBox.appendChild(
+          makeTextInput("youdaozhiyunllmEndpoint", T("子曰接口端点", "Youdao LLM endpoint"), {
+            placeholder: "https://openapi.youdao.com/proxy/http/llm-trans"
+          })
+        );
+        dynamicEngineBox.appendChild(
+          makeTextarea("youdaozhiyunllmPrompt", T("子曰自定义指令（≤1200 字，可选）", "Youdao LLM prompt (optional)"), {
+            rows: 2
+          })
+        );
+      } else if (svcId === "baidufield") {
+        dynamicEngineBox.appendChild(
+          makeSelect(
+            "baidufieldDomain",
+            T("百度垂直领域", "Baidu vertical domain"),
+            BAIDU_FIELD_DOMAINS.map(([v, zh, en]) => [v, T(zh, en)])
+          )
+        );
       } else if (svcId === "tencent") {
-        dynamicEngineBox.appendChild(makeTextInput("tencentRegion", T("地域 (Region)", "Region"), { placeholder: "ap-shanghai" }));
+        dynamicEngineBox.appendChild(makeSelect("tencentRegion", T("腾讯云地域 (Region)", "Tencent region"), TENCENT_REGIONS));
+        dynamicEngineBox.appendChild(makeTextInput("tencentProjectId", T("项目 ID (ProjectId)", "Project ID"), { placeholder: "0" }));
+        const advTencent = el(
+          "details",
+          { class: "mzt-set-details" },
+          el("summary", { text: T("术语库与例句库（可选）", "Terminology & sentence repos (optional)") }),
+          makeTextInput("tencentTermRepoIDList", T("术语库 ID 列表", "Terminology repo IDs"), { placeholder: "repo-1,repo-2" }),
+          makeTextInput("tencentSentRepoIDList", T("例句库 ID 列表", "Sentence repo IDs"), { placeholder: "sent-1,sent-2" })
+        );
+        dynamicEngineBox.appendChild(advTencent);
+      } else if (svcId === "aliyun") {
+        dynamicEngineBox.appendChild(
+          makeSelect("aliyunAction", T("阿里云接口动作 (Action)", "Aliyun action"), [
+            ["TranslateGeneral", T("通用版 (TranslateGeneral)", "General (TranslateGeneral)")],
+            ["Translate", T("专业版 (Translate)", "Pro (Translate)")],
+            ["TranslateECommerce", T("电商版 (TranslateECommerce)", "E-Commerce (TranslateECommerce)")]
+          ])
+        );
+        dynamicEngineBox.appendChild(
+          makeTextInput("aliyunScene", T("阿里云场景 (Scene)", "Aliyun scene"), {
+            placeholder: "general",
+            help: T("通用版填 general；专业版可填 title / medical / finance / social 等。", "Use general for standard tier; title/medical/finance etc. for Pro.")
+          })
+        );
       } else if (svcId === "qwenmt") {
         dynamicEngineBox.appendChild(makeTextInput("qwenmtModel", T("模型名称", "Model"), { placeholder: "qwen-mt-plus" }));
         dynamicEngineBox.appendChild(makeTextInput("qwenmtEndpoint", T("接口端点", "Endpoint"), { placeholder: "https://dashscope.aliyuncs.com/compatible-mode" }));
+        dynamicEngineBox.appendChild(
+          makeTextInput("qwenmtDomains", T("领域提示词（可选）", "Domain prompt (optional)"), {
+            placeholder: T("例如：计算机科学与机器学习学术论文", "e.g. Computer science & machine learning papers")
+          })
+        );
+      } else if (svcId === "niutranspro") {
+        dynamicEngineBox.appendChild(
+          makeTextInput("niutransEndpoint", T("小牛接口端点", "NiuTrans endpoint"), {
+            placeholder: "https://api.niutrans.com/NiuTransServer/translation"
+          })
+        );
+        dynamicEngineBox.appendChild(makeTextInput("niutransDictNo", T("术语词典库 ID (dictNo，可选)", "Terminology dictNo (optional)")));
+        dynamicEngineBox.appendChild(makeTextInput("niutransMemoryNo", T("翻译记忆库 ID (memoryNo，可选)", "Translation memoryNo (optional)")));
       } else if (svcId === "deeplfree" || svcId === "deeplpro") {
         dynamicEngineBox.appendChild(
-          makeSelect("deeplFormality", T("语气风格 (Formality)", "Formality"), [
-            ["default", T("默认", "Default")],
-            ["more", T("正式", "More formal")],
-            ["less", T("口语", "Less formal")],
-            ["prefer_more", T("优先正式", "Prefer formal")],
-            ["prefer_less", T("优先口语", "Prefer informal")]
-          ])
+          makeSelect(
+            "deeplFormality",
+            T("语气风格 (Formality)", "Formality"),
+            DEEPL_FORMALITIES.map(([v, zh, en]) => [v, T(zh, en)])
+          )
         );
         if (svcId === "deeplpro") {
           dynamicEngineBox.appendChild(makeTextInput("deeplProEndpoint", T("DeepL Pro 端点", "Endpoint"), { placeholder: "https://api.deepl.com/v2/translate" }));
@@ -24460,25 +24681,69 @@ function openInkTransSettingsDialog({
         }
         dynamicEngineBox.appendChild(makeTextInput(`${svcId}Endpoint`, T("接口端点 (Endpoint)", "Endpoint URL")));
         if (svcId !== "gemini") {
-          dynamicEngineBox.appendChild(makeTextInput(`${svcId}Model`, T("模型名称 (Model)", "Model")));
+          dynamicEngineBox.appendChild(
+            makeTextInput(
+              `${svcId}Model`,
+              svcId === "azuregpt" ? T("部署名称 (Deployment)", "Deployment name") : T("模型名称 (Model)", "Model")
+            )
+          );
+        }
+        if (svcId === "azuregpt") {
+          dynamicEngineBox.appendChild(makeTextInput("azuregptApiVersion", T("API 版本 (api-version)", "API version"), { placeholder: "2024-06-01" }));
         }
         dynamicEngineBox.appendChild(
-          makeSelect(`${svcId}PromptPreset`, T("提示词预设", "Prompt preset"), [
-            ["academic", T("学术论文精译（默认）", "Academic (Default)")],
-            ["general", T("通用流畅译文", "General fluent")],
-            ["literal", T("忠实直译", "Faithful literal")],
-            ["polish", T("学术润色增强", "Academic polish")],
-            ["custom", T("使用下方自定义 Prompt", "Custom prompt")]
-          ])
+          makeSelect(
+            `${svcId}PromptPreset`,
+            T("提示词预设", "Prompt preset"),
+            [
+              ["academic", T("学术论文精译（默认）", "Academic (Default)")],
+              ["general", T("通用流畅译文", "General fluent")],
+              ["literal", T("忠实直译", "Faithful literal")],
+              ["polish", T("学术润色增强", "Academic polish")],
+              ["custom", T("使用下方自定义 Prompt", "Custom prompt")]
+            ],
+            "",
+            () => renderEngineDetails()
+          )
         );
         if (draft[`${svcId}PromptPreset`] === "custom" || draft[`${svcId}Prompt`]) {
           dynamicEngineBox.appendChild(
             makeTextarea(`${svcId}Prompt`, T("自定义提示词", "Custom prompt"), {
               rows: 3,
-              placeholder: LLM_PROMPT_PRESETS2.academic
+              placeholder: LLM_PROMPT_PRESETS.academic,
+              help: T("支持 ${langFrom}、${langTo}、${sourceText} 占位符。", "Supports ${langFrom}, ${langTo}, and ${sourceText}.")
             })
           );
         }
+        const advLlm = el(
+          "details",
+          { class: "mzt-set-details" },
+          el("summary", { text: T("高级模型参数（温度 / 思考深度 / 自定义 JSON）", "Advanced model parameters (temperature / thinking / JSON)") }),
+          makeTextInput(`${svcId}Temperature`, T("采样温度 (Temperature)", "Temperature"), {
+            placeholder: "0.3",
+            help: T("范围 0–2，翻译推荐 0.1–0.5。", "Range 0-2; 0.1-0.5 recommended.")
+          }),
+          svcId === "claude" ? makeTextInput("claudeMaxTokens", T("最大输出 Token (max_tokens)", "Max output tokens"), {
+            isNumber: true,
+            min: 256,
+            max: 32768
+          }) : null,
+          makeSelect(
+            `${svcId}ThinkingLevel`,
+            T("思考深度 (Thinking Level)", "Thinking level"),
+            THINKING_LEVELS.map(([v, zh, en]) => [v, T(zh, en)]),
+            T("关闭思考可提速并节省 Token。", "Turning off thinking speeds up translation and saves tokens.")
+          ),
+          makeTextarea(`${svcId}CustomParams`, T("自定义请求体参数 (JSON)", "Custom body params (JSON)"), {
+            rows: 2,
+            placeholder: '{"top_p": 0.9}'
+          }),
+          makeTextarea(`${svcId}CustomHeaders`, T("自定义请求头 (JSON)", "Custom headers (JSON)"), {
+            rows: 2,
+            placeholder: '{"X-Title": "InkTrans"}'
+          })
+        );
+        dynamicEngineBox.appendChild(advLlm);
       }
     };
     panel.appendChild(
@@ -24502,7 +24767,43 @@ function openInkTransSettingsDialog({
         T("当源语言为自动检测且与目标语相同时自动翻转（如中↔英）。", "Auto-flips translation direction when detected source matches target.")
       )
     );
-    panel.appendChild(makeSelect("dictService", T("默认词典服务", "Default dictionary service"), dictOpts));
+    const dictSubHost = el("div", { class: "mzt-set-subhost" });
+    const renderDictSub = () => {
+      dictSubHost.replaceChildren();
+      if (draft.dictService !== "llmdict") return;
+      const box = el("div", { class: "mzt-set-engine-card" });
+      box.appendChild(
+        makeSelect(
+          "llmdictService",
+          T("LLM 词典底层引擎", "LLM dictionary backing engine"),
+          [
+            ["", T("自动选用已配置的 LLM 引擎", "Auto-pick configured LLM")],
+            ["chatgpt", "ChatGPT"],
+            ["azuregpt", "AzureGPT"],
+            ["claude", "Claude"],
+            ["gemini", "Gemini"],
+            ["customgpt1", draft.customgpt1Name || "Custom GPT 1"],
+            ["customgpt2", draft.customgpt2Name || "Custom GPT 2"],
+            ["customgpt3", draft.customgpt3Name || "Custom GPT 3"]
+          ],
+          T("复用所选 LLM 引擎的端点与模型生成结构化词典卡片。", "Reuses the chosen LLM endpoint & model for structured dictionary cards.")
+        )
+      );
+      box.appendChild(
+        makeSecretInput(
+          "llmdict",
+          T("LLM 词典独立密钥（可选，留空复用上方引擎密钥）", "LLM Dict key override (optional)"),
+          "sk-...",
+          ""
+        )
+      );
+      dictSubHost.appendChild(box);
+    };
+    panel.appendChild(
+      makeSelect("dictService", T("默认词典服务", "Default dictionary service"), dictOpts, "", () => renderDictSub())
+    );
+    renderDictSub();
+    panel.appendChild(dictSubHost);
     const quickTools = el(
       "div",
       { class: "mzt-row", style: { flexWrap: "wrap", gap: "8px", marginTop: "6px" } },
@@ -24655,7 +24956,17 @@ function openInkTransSettingsDialog({
   };
   const buildUiTab = () => {
     const panel = el("div", { class: "mzt-set-panel" });
-    panel.appendChild(makeTextInput("fontSize", T("译文字号 (px)", "Font size (px)"), { isNumber: true, min: 10, max: 28 }));
+    panel.appendChild(
+      makeTextInput("fontSize", T("译文字号 (px)", "Font size (px)"), {
+        isNumber: true,
+        min: MIN_FONT_SIZE,
+        max: MAX_FONT_SIZE,
+        help: T(
+          `范围 ${MIN_FONT_SIZE}–${MAX_FONT_SIZE}px；在翻译弹窗内按住 Ctrl + 滚轮也可实时上下缩放字号。`,
+          `Range ${MIN_FONT_SIZE}–${MAX_FONT_SIZE}px. You can also use Ctrl + Mouse Wheel inside the popup to zoom live.`
+        )
+      })
+    );
     panel.appendChild(
       makeSelect(
         "lineHeight",
@@ -24669,6 +24980,7 @@ function openInkTransSettingsDialog({
     panel.appendChild(makeToggle("showSidebarRaw", T("侧栏显示原文输入框", "Show source editor in side panel")));
     panel.appendChild(makeToggle("showSidebarEngine", T("侧栏显示服务选择器", "Show engine selector in side panel")));
     panel.appendChild(makeToggle("showSidebarLanguage", T("侧栏显示语言方向条", "Show language bar in side panel")));
+    panel.appendChild(makeToggle("showSidebarSettings", T("侧栏显示自动翻译快捷选项", "Show quick auto-translate toggles in side panel")));
     panel.appendChild(makeToggle("showSidebarCopy", T("侧栏显示复制与朗读按钮", "Show copy & speak buttons in side panel")));
     panel.appendChild(makeToggle("showSidebarConcat", T("侧栏显示拼接开关", "Show concat toggle in side panel")));
     panel.appendChild(
@@ -24689,14 +25001,184 @@ function openInkTransSettingsDialog({
     );
     return panel;
   };
+  let refreshCacheStatsFn = null;
+  const formatBytes = (bytes) => {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  };
   const buildAdvancedTab = () => {
     const panel = el("div", { class: "mzt-set-panel" });
+    const cacheStatsCard = el("div", { class: "mzt-cache-stats-card" });
+    const renderCacheStats = () => {
+      const st = typeof rt?.getCacheStats === "function" ? rt.getCacheStats() : {
+        size: 0,
+        maxSize: draft.cacheSize ?? DEFAULT_SETTINGS.cacheSize,
+        ttlDays: draft.cacheTtlDays ?? DEFAULT_SETTINGS.cacheTtlDays,
+        dictCount: 0,
+        sentenceCount: 0,
+        paidCount: 0,
+        expiredCount: 0,
+        estimatedBytes: 0,
+        totalHits: 0,
+        totalSavedChars: 0,
+        paidHits: 0,
+        paidSavedChars: 0
+      };
+      const capLabel = `${st.size} / ${st.maxSize}`;
+      const sizeLabel = formatBytes(st.estimatedBytes);
+      const ttlLabel = Number(st.ttlDays) === 0 ? T("永久保留", "Forever") : T(`${st.ttlDays} 天滑动续期`, `${st.ttlDays}d sliding`);
+      const summaryGrid = el(
+        "div",
+        { class: "mzt-cache-metrics" },
+        el(
+          "div",
+          { class: "mzt-cache-metric" },
+          el("div", { class: "mzt-cache-metric-val", text: capLabel }),
+          el("div", { class: "mzt-cache-metric-label", text: T(`已缓存条目 (${sizeLabel})`, `Cached (${sizeLabel})`) })
+        ),
+        el(
+          "div",
+          { class: "mzt-cache-metric" },
+          el("div", { class: "mzt-cache-metric-val", text: String(st.totalHits) }),
+          el("div", {
+            class: "mzt-cache-metric-label",
+            text: st.paidHits > 0 ? T(`累计复用（含付费 ${st.paidHits} 次）`, `Hits (${st.paidHits} paid)`) : T("累计缓存命中（零请求）", "Total cache hits")
+          })
+        ),
+        el(
+          "div",
+          { class: "mzt-cache-metric" },
+          el("div", { class: "mzt-cache-metric-val", text: st.totalSavedChars.toLocaleString() }),
+          el("div", {
+            class: "mzt-cache-metric-label",
+            text: st.paidSavedChars > 0 ? T(`节省字数（付费 ${st.paidSavedChars.toLocaleString()}）`, `Chars saved (${st.paidSavedChars.toLocaleString()} paid)`) : T("累计节省 API 字符", "API chars saved")
+          })
+        )
+      );
+      const detailLine = el("div", {
+        class: "mzt-set-console-hint",
+        text: T(
+          `分片长效缓存（16 桶持久化 · ${ttlLabel}）：词典 ${st.dictCount} 条 · 句译 ${st.sentenceCount} 条 · 付费/大模型优先保护 ${st.paidCount} 条${st.expiredCount > 0 ? ` · 待清理过期 ${st.expiredCount} 条` : ""}。`,
+          `Sharded long-term cache (${ttlLabel}): ${st.dictCount} dict · ${st.sentenceCount} sentence · ${st.paidCount} paid/LLM protected${st.expiredCount > 0 ? ` · ${st.expiredCount} expired` : ""}.`
+        )
+      });
+      const cacheBtnBar = el(
+        "div",
+        { class: "mzt-row", style: { flexWrap: "wrap", gap: "6px" } },
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-ghost",
+            on: {
+              click: async () => {
+                if (typeof rt?.pruneExpiredCache !== "function") return;
+                const res = await rt.pruneExpiredCache();
+                renderCacheStats();
+                notifyPlugin(
+                  ctx,
+                  res.removed > 0 ? T(`已清理 ${res.removed} 条过期缓存，剩余 ${res.remaining} 条`, `Pruned ${res.removed} expired entries (${res.remaining} kept)`) : T("当前无过期缓存条目", "No expired cache entries"),
+                  { kind: "info", timeout: 2800 }
+                );
+              }
+            }
+          },
+          svgIcon("refresh", 12),
+          el("span", { text: T("清理过期缓存", "Prune Expired") })
+        ),
+        typeof openCacheTransferDialog === "function" ? el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-ghost",
+            on: { click: () => openCacheTransferDialog({ onUpdated: () => renderCacheStats() }) }
+          },
+          svgIcon("fileText", 12),
+          el("span", { text: T("导入 / 导出缓存", "Import / Export Cache") })
+        ) : null,
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-ghost",
+            on: {
+              click: async () => {
+                await rt.clearCache();
+                renderCacheStats();
+                notifyPlugin(ctx, T("已清空翻译缓存（保留历史记录）", "Translation cache cleared (history kept)"), { kind: "success" });
+              }
+            }
+          },
+          svgIcon("trash", 12),
+          el("span", { text: T("仅清空缓存", "Clear Cache Only") })
+        )
+      );
+      cacheStatsCard.replaceChildren(
+        el(
+          "div",
+          { class: "mzt-set-engine-head" },
+          el("strong", { class: "mzt-set-engine-title", text: T("长效翻译缓存（省额度 · 零延迟复用）", "Long-Term Translation Cache") }),
+          el("span", { class: "mzt-badge mzt-badge-cache", text: ttlLabel })
+        ),
+        summaryGrid,
+        detailLine,
+        cacheBtnBar
+      );
+    };
+    refreshCacheStatsFn = renderCacheStats;
+    renderCacheStats();
+    panel.appendChild(cacheStatsCard);
+    panel.appendChild(
+      makeTextInput("cacheSize", T("长效缓存容量（条）", "Long-term cache capacity"), {
+        isNumber: true,
+        min: 0,
+        max: MAX_CACHE_SIZE,
+        help: T(
+          `默认 2000 条（上限 ${MAX_CACHE_SIZE} 条，设 0 关闭）。超出上限时优先保留高频与付费引擎结果。`,
+          `Default 2000 (max ${MAX_CACHE_SIZE}; 0 disables). Prioritizes frequent and paid-API results during eviction.`
+        )
+      })
+    );
+    const ttlSelect = el("select", { class: "mzt-select mzt-set-input" });
+    for (const [val, zhLabel, enLabel] of CACHE_TTL_OPTIONS) {
+      ttlSelect.appendChild(el("option", { value: val, text: T(zhLabel, enLabel) }));
+    }
+    const curTtlStr = String(draft.cacheTtlDays ?? DEFAULT_SETTINGS.cacheTtlDays);
+    if (!CACHE_TTL_OPTIONS.some(([v]) => v === curTtlStr)) {
+      ttlSelect.appendChild(el("option", { value: curTtlStr, text: T(`${curTtlStr} 天`, `${curTtlStr} days`) }));
+    }
+    ttlSelect.value = curTtlStr;
+    ttlSelect.addEventListener("change", () => {
+      const n = Number(ttlSelect.value);
+      setDraft("cacheTtlDays", Number.isFinite(n) ? n : DEFAULT_SETTINGS.cacheTtlDays);
+    });
+    panel.appendChild(
+      makeRow({
+        label: T("缓存保留时长（滑动续期）", "Cache retention (sliding TTL)"),
+        help: T(
+          "每次命中缓存都会自动刷新有效期，常用词汇与术语长期有效；长期未用的孤立片段过期后自动淘汰。",
+          "Each cache hit refreshes its expiry so frequently used terms stay cached indefinitely."
+        ),
+        control: ttlSelect
+      })
+    );
+    panel.appendChild(makeTextInput("historySize", T("历史记录保留条数", "History limit"), { isNumber: true, min: 0, max: 500 }));
     panel.appendChild(
       makeCsvListInput(
         "fallbackServices",
         T("自动容错备用服务链", "Fallback service chain"),
         "huoshanweb, googleapi, mymemory",
         T("逗号分隔的服务 ID，主服务失败或未配置密钥时按序自动降级。", "Comma-separated service IDs used when the primary engine fails.")
+      )
+    );
+    panel.appendChild(
+      makeCsvListInput(
+        "disabledServices",
+        T("停用的服务 ID（可选）", "Disabled service IDs (optional)"),
+        "mymemory, iciba",
+        T("逗号分隔，停用的服务将从快捷下拉隐藏且不会在备用链中触发。", "Comma-separated IDs hidden from selectors and skipped in fallback chains.")
       )
     );
     panel.appendChild(
@@ -24724,9 +25206,13 @@ function openInkTransSettingsDialog({
         T("仅在累计多次翻译并跨多日使用后偶尔轻提示一次（可随时关闭，绝不反复打扰）。", "At most a subtle one-off reminder after sustained multi-day usage.")
       )
     );
-    panel.appendChild(makeTextInput("cacheSize", T("翻译缓存容量（条）", "Cache size"), { isNumber: true, min: 0, max: 5e3 }));
-    panel.appendChild(makeTextInput("historySize", T("历史记录保留条数", "History limit"), { isNumber: true, min: 0, max: 500 }));
     panel.appendChild(makeTextInput("resultRegex", T("译文正则清理（可选）", "Result cleanup regex (optional)"), { placeholder: "" }));
+    panel.appendChild(
+      makeTextInput("splitChar", T("原文/译文分隔标记", "Source/translation delimiter"), {
+        placeholder: "🔤",
+        help: T("用于清洗已包含旧译文的选区文本及自定义模板变量 {{splitChar}}。", "Strips nested old translations and feeds {{splitChar}}.")
+      })
+    );
     const maintRow = el(
       "div",
       { class: "mzt-row", style: { flexWrap: "wrap", gap: "8px", marginTop: "8px", paddingTop: "8px", borderTop: "1px solid var(--mzt-border)" } },
@@ -24739,6 +25225,7 @@ function openInkTransSettingsDialog({
             click: async () => {
               await rt.clearCache();
               await rt.clearHistory();
+              renderCacheStats();
               notifyPlugin(ctx, T("已清空翻译缓存与历史记录", "Cache and history cleared"), { kind: "success" });
             }
           }
@@ -24765,17 +25252,7 @@ function openInkTransSettingsDialog({
         },
         svgIcon("coffee", 13),
         el("span", { text: T("支持与赞助 ☕", "Support & Sponsor ☕") })
-      ),
-      typeof openNativeSettings === "function" ? el(
-        "button",
-        {
-          type: "button",
-          class: "mzt-btn mzt-ghost",
-          on: { click: () => openNativeSettings() }
-        },
-        svgIcon("external", 12),
-        el("span", { text: T("Morz 系统插件设置", "Morz Native Settings") })
-      ) : null
+      )
     );
     panel.appendChild(maintRow);
     return panel;
@@ -24784,13 +25261,14 @@ function openInkTransSettingsDialog({
     { id: "services", label: T("服务与密钥", "Services & Keys"), build: buildServicesTab },
     { id: "trigger", label: T("划词与触发", "Selection & Triggers"), build: buildTriggerTab },
     { id: "ui", label: T("界面与快捷键", "UI & Shortcuts"), build: buildUiTab },
-    { id: "advanced", label: T("高级与帮助", "Advanced & Help"), build: buildAdvancedTab }
+    { id: "advanced", label: T("缓存与高级", "Cache & Advanced"), build: buildAdvancedTab }
   ];
   const tabBar = el("div", { class: "mzt-settings-tabs", role: "tablist" });
   const contentHost = el("div", { class: "mzt-settings-content" });
   const tabBtnMap = /* @__PURE__ */ new Map();
   const switchTab = (tabId) => {
     const found = tabs.find((t) => t.id === tabId) || tabs[0];
+    refreshCacheStatsFn = null;
     for (const [id, btn] of tabBtnMap.entries()) {
       const active = id === found.id;
       btn.classList.toggle("is-active", active);
@@ -24799,6 +25277,26 @@ function openInkTransSettingsDialog({
     contentHost.replaceChildren(found.build());
     contentHost.scrollTop = 0;
   };
+  const unsubCache = typeof rt?.on === "function" ? rt.on("cache", () => {
+    refreshCacheStatsFn?.();
+  }) : null;
+  if (typeof unsubCache === "function") {
+    dlg.onCleanup(unsubCache);
+  }
+  const unsubExternalSettings = typeof rt?.on === "function" ? rt.on("settings", () => {
+    if (saving) return;
+    const latest = cloneValues(normalizeSettings(rt.settings, ctx));
+    for (const key of Object.keys(latest)) {
+      if (valuesEqual(draft[key], initialSnapshotRef.value[key])) {
+        draft[key] = Array.isArray(latest[key]) ? [...latest[key]] : latest[key];
+      }
+      initialSnapshotRef.value[key] = Array.isArray(latest[key]) ? [...latest[key]] : latest[key];
+    }
+    syncDirtyUi();
+  }) : null;
+  if (typeof unsubExternalSettings === "function") {
+    dlg.onCleanup(unsubExternalSettings);
+  }
   for (const t of tabs) {
     const btn = el("button", {
       type: "button",
@@ -24845,6 +25343,7 @@ function openInkTransSettingsDialog({
   const footRight = el("div", { class: "mzt-row", style: { gap: "6px" } }, cancelBtn, applyBtnEl, saveBtnEl);
   dlg.foot.classList.add("mzt-settings-foot");
   dlg.foot.append(dirtyBadgeEl, footRight);
+  dlg.switchTab = switchTab;
   syncDirtyUi();
   return dlg;
 }
@@ -25976,7 +26475,7 @@ function createDialogsController({ ctx, rt, services, i18n, actions = {} } = {})
       const nonEmptyIds = [];
       const normalizedExport = {};
       for (const [secretKey, secretVal] of Object.entries(patch)) {
-        const svcId = secretKey.slice(SECRET_KEY_PREFIX2.length);
+        const svcId = secretKey.slice(SECRET_KEY_PREFIX.length);
         if (secretVal) {
           nonEmptyIds.push(svcId);
           normalizedExport[svcId] = secretVal;
@@ -26094,7 +26593,7 @@ ${warnings.join("\n")}`,
       if (!patch) return;
       const finalPatch = { ...patch };
       for (const oldSvcId of Object.keys(initialParsed)) {
-        const sk = `${SECRET_KEY_PREFIX2}${oldSvcId}`;
+        const sk = `${SECRET_KEY_PREFIX}${oldSvcId}`;
         if (!(sk in finalPatch)) {
           finalPatch[sk] = "";
         }
@@ -27325,7 +27824,9 @@ ${warnings.join("\n")}`,
         makeCard(T("高效工作流工具", "Productivity Workflows"), [
           T("加入笔记（5 种模式）：追加译文、引用块、折叠标注、替换原文或自定义模板。", "Add to Note (5 modes): Append, Blockquote, Callout, Replace, or Custom Template."),
           T("跨段拼接：按住 Ctrl/⌘ 连续划词可自动拼接多段内容一起翻译。", "Concatenate: Hold Ctrl/⌘ while selecting multiple passages to translate together."),
-          T("多引擎同屏对比 & 整篇文档翻译：支持同时对比多家引擎译文，或一键生成双语对照 / 纯译文新文件（不覆盖原稿）。", "Multi-engine Comparison & Full-document Translation: Compare engines side by side or generate bilingual copies safely.")
+          T("多引擎同屏对比 & 整篇文档翻译：支持同时对比多家引擎译文，或一键生成双语对照 / 纯译文新文件（不覆盖原稿）。", "Multi-engine Comparison & Full-document Translation: Compare engines side by side or generate bilingual copies safely."),
+          T("长效分片缓存：默认保留 2000 条（上限 20000 条）与 90 天滑动续期，支持付费/大模型优先保护、逐句局部复用及 JSON 导入导出。", "Long-Term Sharded Cache: Keeps up to 2000–20000 entries with 90-day sliding TTL, paid-API retention priority, batch partial hits, and JSON import/export."),
+          T("弹窗字号瞬时缩放：在翻译弹窗内按住 Ctrl + 滚轮即可实时上下调整字号（10–28px）并自动保存。", "Live Popup Zoom: Hold Ctrl + Mouse Wheel inside the translation popup to resize text (10–28px) with automatic persistence.")
         ])
       );
       return wrap;
@@ -27336,6 +27837,7 @@ ${warnings.join("\n")}`,
         makeCard(T("快捷入口与快捷键", "Quick Access & Shortcuts"), [
           T("命令面板：按 Ctrl/⌘+P 搜索「墨译」即可调用全部命令（翻译选区、打开侧栏、多引擎对比、整篇翻译、设置、帮助）。", "Command Palette: Search 'InkTrans' for all actions (translate, side panel, comparison, settings, help)."),
           T("状态栏：左键单击底部「墨译」切换翻译侧栏，右键单击弹出快捷动作菜单。", "Status Bar: Left-click toggles side panel; right-click opens quick actions."),
+          T("弹窗缩放：鼠标悬停在翻译弹窗内按住 Ctrl + 滚轮上下缩放译文字号（10–28px）。", "Popup Font Zoom: Hold Ctrl + Mouse Wheel over the popup to scale font size (10–28px)."),
           T("自定义快捷键：在「设置中心 → 界面与快捷键」中可自由绑定划词翻译、侧栏与对比窗口快捷键。", "Custom Hotkeys: Configure shortcuts in Settings → UI & Shortcuts.")
         ])
       );
@@ -27630,7 +28132,134 @@ ${warnings.join("\n")}`,
       close: markSeenAndClose
     };
   };
-  const openSettingsDialog = ({ initialTab = "services" } = {}) => {
+  const openCacheTransferDialog = ({ onUpdated } = {}) => {
+    const zh = isZh();
+    const T = (c, e) => zh ? c : e;
+    const dlg = createFloatingCard({
+      kind: "cache-transfer",
+      title: T("墨译 · 长效缓存导入 / 导出", "InkTrans · Cache Import / Export"),
+      iconName: "fileText",
+      width: 540,
+      cardClass: "mzt-cache-transfer-card"
+    });
+    if (!dlg) return null;
+    const initialJson = typeof rt?.exportCacheJson === "function" ? rt.exportCacheJson() : '{"entries":[]}';
+    const desc = el("div", {
+      class: "mzt-muted",
+      style: { fontSize: "12px", lineHeight: "1.5" },
+      text: T(
+        "下方为当前全部有效长效缓存的便携 JSON。可复制备份、下载为文件，或粘贴其他设备的缓存 JSON 点击「导入并合并」（不会覆盖现有更新的译文）。",
+        "Portable JSON of all active long-term cache entries. Copy or download as backup, or paste JSON from another device and click Import & Merge."
+      )
+    });
+    const jsonArea = el("textarea", {
+      class: "mzt-textarea",
+      rows: 11,
+      style: { width: "100%", fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: "11.5px" },
+      spellcheck: "false"
+    });
+    jsonArea.value = initialJson;
+    const statusLine = el("div", { class: "mzt-muted", style: { fontSize: "11.5px" } });
+    dlg.body.append(desc, jsonArea, statusLine);
+    const copyBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: async () => {
+            await copyText(ctx, jsonArea.value, i18n);
+          }
+        }
+      },
+      svgIcon("copy", 12),
+      el("span", { text: T("复制 JSON", "Copy JSON") })
+    );
+    const downloadBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: () => {
+            try {
+              const blob = new Blob([jsonArea.value], { type: "application/json;charset=utf-8" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `inktrans-cache-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10)}.json`;
+              a.click();
+              setTimeout(() => {
+                try {
+                  URL.revokeObjectURL(url);
+                } catch {
+                }
+              }, 1e3);
+              notify3(ctx, T("已导出缓存 JSON 文件", "Cache JSON exported"), "success");
+            } catch (err) {
+              notify3(ctx, err?.message || String(err), "error");
+            }
+          }
+        }
+      },
+      svgIcon("fileText", 12),
+      el("span", { text: T("下载文件", "Download") })
+    );
+    const importBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-primary",
+        on: {
+          click: async () => {
+            if (typeof rt?.importCacheJson !== "function") return;
+            importBtn.disabled = true;
+            try {
+              const res = await rt.importCacheJson(jsonArea.value);
+              const msg = T(
+                `导入完成：合并 ${res.imported} 条，跳过 ${res.skipped} 条，当前共 ${res.total} 条缓存`,
+                `Imported ${res.imported}, skipped ${res.skipped}, total ${res.total} cached`
+              );
+              statusLine.textContent = msg;
+              notify3(ctx, msg, "success");
+              onUpdated?.(res);
+              jsonArea.value = rt.exportCacheJson();
+            } catch (err) {
+              const errMsg = `${T("导入失败：", "Import failed: ")}${err?.message || String(err)}`;
+              statusLine.textContent = errMsg;
+              notify3(ctx, errMsg, "error");
+            } finally {
+              importBtn.disabled = false;
+            }
+          }
+        }
+      },
+      svgIcon("check", 12),
+      el("span", { text: T("导入并合并", "Import & Merge") })
+    );
+    const closeBtn = el("button", {
+      type: "button",
+      class: "mzt-btn",
+      text: T("关闭", "Close"),
+      on: { click: () => dlg.close(true) }
+    });
+    dlg.foot.classList.add("mzt-settings-foot");
+    dlg.foot.append(
+      el("div", { class: "mzt-row", style: { gap: "6px" } }, copyBtn, downloadBtn),
+      el("div", { class: "mzt-row", style: { gap: "6px" } }, closeBtn, importBtn)
+    );
+    return dlg;
+  };
+  const openSettingsDialog = (opts = {}) => {
+    const requestedTab = opts && typeof opts.initialTab === "string" ? opts.initialTab : "";
+    const existing = openCardsByKind.get("settings-center");
+    if (existing) {
+      existing.bringToFront?.();
+      if (requestedTab && typeof existing.switchTab === "function") {
+        existing.switchTab(requestedTab);
+      }
+      return existing;
+    }
     return openInkTransSettingsDialog({
       ctx,
       rt,
@@ -27640,10 +28269,10 @@ ${warnings.join("\n")}`,
       openConfirmDialog,
       openKeyManager,
       openCustomGptRenamer,
+      openCacheTransferDialog,
       openHelpDialog,
       openSupportDialog: openSupportDialog2,
-      openNativeSettings: actions.openNativeSettings,
-      initialTab
+      initialTab: requestedTab || "services"
     });
   };
   const dispose = () => {
@@ -27679,6 +28308,7 @@ ${warnings.join("\n")}`,
     openSupport: openSupportDialog2,
     openHelpDialog,
     openHelp: openHelpDialog,
+    openCacheTransferDialog,
     openSettingsDialog,
     openConfirmDialog,
     openSponsorNudge,
@@ -30285,14 +30915,9 @@ async function activate(ctx) {
       } catch {
       }
     };
-    const getCustomGptNamesSig = (cfg) => `${cfg?.customgpt1Name || ""}\0${cfg?.customgpt2Name || ""}\0${cfg?.customgpt3Name || ""}`;
     definePluginSchema();
     await rt.readSettings();
     if (session.disposed) return;
-    let lastCustomGptNamesSig = getCustomGptNamesSig(rt.settings);
-    if (rt.settings.customgpt1Name || rt.settings.customgpt2Name || rt.settings.customgpt3Name) {
-      definePluginSchema();
-    }
     if (typeof ctx?.settings?.onChange === "function") {
       try {
         const unsubSettings = ctx.settings.onChange(() => {
@@ -30300,11 +30925,6 @@ async function activate(ctx) {
           void (async () => {
             await rt.readSettings();
             if (session.disposed) return;
-            const nextCustomNamesSig = getCustomGptNamesSig(rt.settings);
-            if (nextCustomNamesSig !== lastCustomGptNamesSig) {
-              lastCustomGptNamesSig = nextCustomNamesSig;
-              definePluginSchema();
-            }
             session.editor?.refreshStatusBar?.();
             session.ui?.panel?.refresh?.();
             session.ui?.standalone?.refresh?.();
@@ -30432,6 +31052,7 @@ var __internals = {
   serviceLinks: service_links_exports,
   i18n: i18n_exports,
   http: http_exports,
+  cache: cache_exports,
   settings: settings_exports,
   runtime: runtime_exports,
   services: services_exports,

@@ -1,7 +1,7 @@
-// 墨译专属分标签设置中心（z-index: 10100+，浮于 Morz 原生模态框 9998 之上）：
-// - 4 大分标签页：服务与密钥 / 划词与触发 / 界面与快捷键 / 高级与帮助；
+// 墨译统一分标签设置中心（z-index: 10100+，浮于 Morz 原生模态框 9998 之上）：
+// - 4 大分标签页：服务与密钥 / 划词与触发 / 界面与快捷键 / 缓存与高级；
+// - 100% 整合全部 48 引擎参数、防打扰触发、长效缓存治理、外观快捷键与帮助入口，彻底消除双设置窗口冲突；
 // - 每个需要密钥或自建的服务正上方均提供「申请 / 打开官网控制台 ↗」直达入口；
-// - 干净自适应排版，彻底杜绝原生窄栏 radio 向左溢位遮挡左侧标签的问题；
 // - 完整的「应用（不关窗）」「保存（保存并关闭）」「取消 / × 未保存修改确认」生命周期。
 // 纯标准 Web / ES2022 ESM，禁止 Node 模块、禁止 innerHTML、禁止动态代码执行。
 
@@ -9,7 +9,16 @@ import { LANGS, getLangName } from "../core/languages.js";
 import {
   DEFAULT_SETTINGS,
   LINE_HEIGHT_OPTIONS,
+  MIN_FONT_SIZE,
+  MAX_FONT_SIZE,
+  MAX_CACHE_SIZE,
+  CACHE_TTL_OPTIONS,
   LLM_PROMPT_PRESETS,
+  TENCENT_REGIONS,
+  BAIDU_FIELD_DOMAINS,
+  YOUDAO_DOMAINS,
+  DEEPL_FORMALITIES,
+  THINKING_LEVELS,
   SECRET_KEY_PREFIX,
   SECRET_SERVICE_IDS,
   normalizeSettings,
@@ -73,9 +82,9 @@ export function openInkTransSettingsDialog({
   openConfirmDialog,
   openKeyManager,
   openCustomGptRenamer,
+  openCacheTransferDialog,
   openHelpDialog,
   openSupportDialog,
-  openNativeSettings,
   initialTab = "services",
 }) {
   const isZh = () => {
@@ -132,9 +141,10 @@ export function openInkTransSettingsDialog({
     syncDirtyUi();
     try {
       await rt.saveSettings(diff);
-      // 同步刷新快照，使「应用」后脏状态清零并保持窗口开启
-      initialSnapshotRef.value = cloneValues(normalizeSettings({ ...rt.settings, ...draft }, ctx));
-      Object.assign(draft, cloneValues(initialSnapshotRef.value));
+      // 从运行时最新权威配置同步快照，保留外部子弹窗（如密钥管理/重命名）的同步改动并清零脏状态
+      const latest = cloneValues(normalizeSettings(rt.settings, ctx));
+      initialSnapshotRef.value = latest;
+      Object.assign(draft, cloneValues(latest));
       notifyPlugin(
         ctx,
         closeAfter
@@ -535,7 +545,16 @@ export function openInkTransSettingsDialog({
       }
 
       // 特定引擎专属参数
-      if (svcId === "mymemory") {
+      if (svcId === "cnki") {
+        dynamicEngineBox.appendChild(
+          makeTextInput("cnkiRegex", T("CNKI 广告清理正则", "CNKI cleanup regex"), {
+            placeholder: "(查看名企职位.+?https://dict\\.cnki\\.net[a-zA-Z./]+\\.html?)",
+          })
+        );
+        dynamicEngineBox.appendChild(
+          makeToggle("cnkiUseSplit", T("CNKI 长文本自动分块（≤800 字）", "Split long text for CNKI (<=800 chars)"))
+        );
+      } else if (svcId === "mymemory") {
         dynamicEngineBox.appendChild(
           makeTextInput("mymemoryEmail", T("MyMemory 邮箱（可选）", "MyMemory email (optional)"), {
             placeholder: "you@example.com",
@@ -566,20 +585,87 @@ export function openInkTransSettingsDialog({
         dynamicEngineBox.appendChild(makeTextInput("nllbServeEndpoint", "nllb-serve URL", { placeholder: "http://localhost:6060" }));
       } else if (svcId === "pot") {
         dynamicEngineBox.appendChild(makeTextInput("potPort", T("Pot 本地监听端口", "Pot local port"), { isNumber: true, min: 1, max: 65535 }));
+      } else if (svcId === "youdaozhiyun") {
+        dynamicEngineBox.appendChild(
+          makeSelect(
+            "youdaozhiyunDomain",
+            T("有道智云翻译领域", "Youdao Zhiyun domain"),
+            YOUDAO_DOMAINS.map(([v, zh, en]) => [v, T(zh, en)])
+          )
+        );
+      } else if (svcId === "youdaozhiyunllm") {
+        dynamicEngineBox.appendChild(
+          makeSelect("youdaozhiyunllmModel", T("子曰模型版本", "Youdao LLM model"), [
+            ["0", T("子曰 Pro-14B (0)", "Pro-14B (0)")],
+            ["3", T("子曰 Lite-1.5B (3)", "Lite-1.5B (3)")],
+          ])
+        );
+        dynamicEngineBox.appendChild(
+          makeTextInput("youdaozhiyunllmEndpoint", T("子曰接口端点", "Youdao LLM endpoint"), {
+            placeholder: "https://openapi.youdao.com/proxy/http/llm-trans",
+          })
+        );
+        dynamicEngineBox.appendChild(
+          makeTextarea("youdaozhiyunllmPrompt", T("子曰自定义指令（≤1200 字，可选）", "Youdao LLM prompt (optional)"), {
+            rows: 2,
+          })
+        );
+      } else if (svcId === "baidufield") {
+        dynamicEngineBox.appendChild(
+          makeSelect(
+            "baidufieldDomain",
+            T("百度垂直领域", "Baidu vertical domain"),
+            BAIDU_FIELD_DOMAINS.map(([v, zh, en]) => [v, T(zh, en)])
+          )
+        );
       } else if (svcId === "tencent") {
-        dynamicEngineBox.appendChild(makeTextInput("tencentRegion", T("地域 (Region)", "Region"), { placeholder: "ap-shanghai" }));
+        dynamicEngineBox.appendChild(makeSelect("tencentRegion", T("腾讯云地域 (Region)", "Tencent region"), TENCENT_REGIONS));
+        dynamicEngineBox.appendChild(makeTextInput("tencentProjectId", T("项目 ID (ProjectId)", "Project ID"), { placeholder: "0" }));
+        const advTencent = el(
+          "details",
+          { class: "mzt-set-details" },
+          el("summary", { text: T("术语库与例句库（可选）", "Terminology & sentence repos (optional)") }),
+          makeTextInput("tencentTermRepoIDList", T("术语库 ID 列表", "Terminology repo IDs"), { placeholder: "repo-1,repo-2" }),
+          makeTextInput("tencentSentRepoIDList", T("例句库 ID 列表", "Sentence repo IDs"), { placeholder: "sent-1,sent-2" })
+        );
+        dynamicEngineBox.appendChild(advTencent);
+      } else if (svcId === "aliyun") {
+        dynamicEngineBox.appendChild(
+          makeSelect("aliyunAction", T("阿里云接口动作 (Action)", "Aliyun action"), [
+            ["TranslateGeneral", T("通用版 (TranslateGeneral)", "General (TranslateGeneral)")],
+            ["Translate", T("专业版 (Translate)", "Pro (Translate)")],
+            ["TranslateECommerce", T("电商版 (TranslateECommerce)", "E-Commerce (TranslateECommerce)")],
+          ])
+        );
+        dynamicEngineBox.appendChild(
+          makeTextInput("aliyunScene", T("阿里云场景 (Scene)", "Aliyun scene"), {
+            placeholder: "general",
+            help: T("通用版填 general；专业版可填 title / medical / finance / social 等。", "Use general for standard tier; title/medical/finance etc. for Pro."),
+          })
+        );
       } else if (svcId === "qwenmt") {
         dynamicEngineBox.appendChild(makeTextInput("qwenmtModel", T("模型名称", "Model"), { placeholder: "qwen-mt-plus" }));
         dynamicEngineBox.appendChild(makeTextInput("qwenmtEndpoint", T("接口端点", "Endpoint"), { placeholder: "https://dashscope.aliyuncs.com/compatible-mode" }));
+        dynamicEngineBox.appendChild(
+          makeTextInput("qwenmtDomains", T("领域提示词（可选）", "Domain prompt (optional)"), {
+            placeholder: T("例如：计算机科学与机器学习学术论文", "e.g. Computer science & machine learning papers"),
+          })
+        );
+      } else if (svcId === "niutranspro") {
+        dynamicEngineBox.appendChild(
+          makeTextInput("niutransEndpoint", T("小牛接口端点", "NiuTrans endpoint"), {
+            placeholder: "https://api.niutrans.com/NiuTransServer/translation",
+          })
+        );
+        dynamicEngineBox.appendChild(makeTextInput("niutransDictNo", T("术语词典库 ID (dictNo，可选)", "Terminology dictNo (optional)")));
+        dynamicEngineBox.appendChild(makeTextInput("niutransMemoryNo", T("翻译记忆库 ID (memoryNo，可选)", "Translation memoryNo (optional)")));
       } else if (svcId === "deeplfree" || svcId === "deeplpro") {
         dynamicEngineBox.appendChild(
-          makeSelect("deeplFormality", T("语气风格 (Formality)", "Formality"), [
-            ["default", T("默认", "Default")],
-            ["more", T("正式", "More formal")],
-            ["less", T("口语", "Less formal")],
-            ["prefer_more", T("优先正式", "Prefer formal")],
-            ["prefer_less", T("优先口语", "Prefer informal")],
-          ])
+          makeSelect(
+            "deeplFormality",
+            T("语气风格 (Formality)", "Formality"),
+            DEEPL_FORMALITIES.map(([v, zh, en]) => [v, T(zh, en)])
+          )
         );
         if (svcId === "deeplpro") {
           dynamicEngineBox.appendChild(makeTextInput("deeplProEndpoint", T("DeepL Pro 端点", "Endpoint"), { placeholder: "https://api.deepl.com/v2/translate" }));
@@ -638,25 +724,71 @@ export function openInkTransSettingsDialog({
         }
         dynamicEngineBox.appendChild(makeTextInput(`${svcId}Endpoint`, T("接口端点 (Endpoint)", "Endpoint URL")));
         if (svcId !== "gemini") {
-          dynamicEngineBox.appendChild(makeTextInput(`${svcId}Model`, T("模型名称 (Model)", "Model")));
+          dynamicEngineBox.appendChild(
+            makeTextInput(
+              `${svcId}Model`,
+              svcId === "azuregpt" ? T("部署名称 (Deployment)", "Deployment name") : T("模型名称 (Model)", "Model")
+            )
+          );
+        }
+        if (svcId === "azuregpt") {
+          dynamicEngineBox.appendChild(makeTextInput("azuregptApiVersion", T("API 版本 (api-version)", "API version"), { placeholder: "2024-06-01" }));
         }
         dynamicEngineBox.appendChild(
-          makeSelect(`${svcId}PromptPreset`, T("提示词预设", "Prompt preset"), [
-            ["academic", T("学术论文精译（默认）", "Academic (Default)")],
-            ["general", T("通用流畅译文", "General fluent")],
-            ["literal", T("忠实直译", "Faithful literal")],
-            ["polish", T("学术润色增强", "Academic polish")],
-            ["custom", T("使用下方自定义 Prompt", "Custom prompt")],
-          ])
+          makeSelect(
+            `${svcId}PromptPreset`,
+            T("提示词预设", "Prompt preset"),
+            [
+              ["academic", T("学术论文精译（默认）", "Academic (Default)")],
+              ["general", T("通用流畅译文", "General fluent")],
+              ["literal", T("忠实直译", "Faithful literal")],
+              ["polish", T("学术润色增强", "Academic polish")],
+              ["custom", T("使用下方自定义 Prompt", "Custom prompt")],
+            ],
+            "",
+            () => renderEngineDetails()
+          )
         );
         if (draft[`${svcId}PromptPreset`] === "custom" || draft[`${svcId}Prompt`]) {
           dynamicEngineBox.appendChild(
             makeTextarea(`${svcId}Prompt`, T("自定义提示词", "Custom prompt"), {
               rows: 3,
               placeholder: LLM_PROMPT_PRESETS.academic,
+              help: T("支持 ${langFrom}、${langTo}、${sourceText} 占位符。", "Supports ${langFrom}, ${langTo}, and ${sourceText}."),
             })
           );
         }
+        const advLlm = el(
+          "details",
+          { class: "mzt-set-details" },
+          el("summary", { text: T("高级模型参数（温度 / 思考深度 / 自定义 JSON）", "Advanced model parameters (temperature / thinking / JSON)") }),
+          makeTextInput(`${svcId}Temperature`, T("采样温度 (Temperature)", "Temperature"), {
+            placeholder: "0.3",
+            help: T("范围 0–2，翻译推荐 0.1–0.5。", "Range 0-2; 0.1-0.5 recommended."),
+          }),
+          svcId === "claude"
+            ? makeTextInput("claudeMaxTokens", T("最大输出 Token (max_tokens)", "Max output tokens"), {
+                isNumber: true,
+                min: 256,
+                max: 32768,
+              })
+            : null,
+          makeSelect(
+            `${svcId}ThinkingLevel`,
+            T("思考深度 (Thinking Level)", "Thinking level"),
+            THINKING_LEVELS.map(([v, zh, en]) => [v, T(zh, en)]),
+            T("关闭思考可提速并节省 Token。", "Turning off thinking speeds up translation and saves tokens.")
+          ),
+          makeTextarea(`${svcId}CustomParams`, T("自定义请求体参数 (JSON)", "Custom body params (JSON)"), {
+            rows: 2,
+            placeholder: '{"top_p": 0.9}',
+          }),
+          makeTextarea(`${svcId}CustomHeaders`, T("自定义请求头 (JSON)", "Custom headers (JSON)"), {
+            rows: 2,
+            placeholder: '{"X-Title": "InkTrans"}',
+          })
+        );
+        dynamicEngineBox.appendChild(advLlm);
       }
     };
 
@@ -682,7 +814,45 @@ export function openInkTransSettingsDialog({
         T("当源语言为自动检测且与目标语相同时自动翻转（如中↔英）。", "Auto-flips translation direction when detected source matches target.")
       )
     );
-    panel.appendChild(makeSelect("dictService", T("默认词典服务", "Default dictionary service"), dictOpts));
+
+    const dictSubHost = el("div", { class: "mzt-set-subhost" });
+    const renderDictSub = () => {
+      dictSubHost.replaceChildren();
+      if (draft.dictService !== "llmdict") return;
+      const box = el("div", { class: "mzt-set-engine-card" });
+      box.appendChild(
+        makeSelect(
+          "llmdictService",
+          T("LLM 词典底层引擎", "LLM dictionary backing engine"),
+          [
+            ["", T("自动选用已配置的 LLM 引擎", "Auto-pick configured LLM")],
+            ["chatgpt", "ChatGPT"],
+            ["azuregpt", "AzureGPT"],
+            ["claude", "Claude"],
+            ["gemini", "Gemini"],
+            ["customgpt1", draft.customgpt1Name || "Custom GPT 1"],
+            ["customgpt2", draft.customgpt2Name || "Custom GPT 2"],
+            ["customgpt3", draft.customgpt3Name || "Custom GPT 3"],
+          ],
+          T("复用所选 LLM 引擎的端点与模型生成结构化词典卡片。", "Reuses the chosen LLM endpoint & model for structured dictionary cards.")
+        )
+      );
+      box.appendChild(
+        makeSecretInput(
+          "llmdict",
+          T("LLM 词典独立密钥（可选，留空复用上方引擎密钥）", "LLM Dict key override (optional)"),
+          "sk-...",
+          ""
+        )
+      );
+      dictSubHost.appendChild(box);
+    };
+
+    panel.appendChild(
+      makeSelect("dictService", T("默认词典服务", "Default dictionary service"), dictOpts, "", () => renderDictSub())
+    );
+    renderDictSub();
+    panel.appendChild(dictSubHost);
 
     const quickTools = el(
       "div",
@@ -845,7 +1015,17 @@ export function openInkTransSettingsDialog({
   // ════════════════════════ Tab 3: 界面与快捷键 ════════════════════════
   const buildUiTab = () => {
     const panel = el("div", { class: "mzt-set-panel" });
-    panel.appendChild(makeTextInput("fontSize", T("译文字号 (px)", "Font size (px)"), { isNumber: true, min: 10, max: 28 }));
+    panel.appendChild(
+      makeTextInput("fontSize", T("译文字号 (px)", "Font size (px)"), {
+        isNumber: true,
+        min: MIN_FONT_SIZE,
+        max: MAX_FONT_SIZE,
+        help: T(
+          `范围 ${MIN_FONT_SIZE}–${MAX_FONT_SIZE}px；在翻译弹窗内按住 Ctrl + 滚轮也可实时上下缩放字号。`,
+          `Range ${MIN_FONT_SIZE}–${MAX_FONT_SIZE}px. You can also use Ctrl + Mouse Wheel inside the popup to zoom live.`
+        ),
+      })
+    );
     panel.appendChild(
       makeSelect(
         "lineHeight",
@@ -859,6 +1039,7 @@ export function openInkTransSettingsDialog({
     panel.appendChild(makeToggle("showSidebarRaw", T("侧栏显示原文输入框", "Show source editor in side panel")));
     panel.appendChild(makeToggle("showSidebarEngine", T("侧栏显示服务选择器", "Show engine selector in side panel")));
     panel.appendChild(makeToggle("showSidebarLanguage", T("侧栏显示语言方向条", "Show language bar in side panel")));
+    panel.appendChild(makeToggle("showSidebarSettings", T("侧栏显示自动翻译快捷选项", "Show quick auto-translate toggles in side panel")));
     panel.appendChild(makeToggle("showSidebarCopy", T("侧栏显示复制与朗读按钮", "Show copy & speak buttons in side panel")));
     panel.appendChild(makeToggle("showSidebarConcat", T("侧栏显示拼接开关", "Show concat toggle in side panel")));
 
@@ -881,15 +1062,211 @@ export function openInkTransSettingsDialog({
     return panel;
   };
 
-  // ════════════════════════ Tab 4: 高级与帮助 ════════════════════════
+  // ════════════════════════ Tab 4: 缓存与高级 ════════════════════════
+  let refreshCacheStatsFn = null;
+
+  const formatBytes = (bytes) => {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
   const buildAdvancedTab = () => {
     const panel = el("div", { class: "mzt-set-panel" });
+
+    // 长效缓存状态与节省观测卡片
+    const cacheStatsCard = el("div", { class: "mzt-cache-stats-card" });
+    const renderCacheStats = () => {
+      const st = typeof rt?.getCacheStats === "function"
+        ? rt.getCacheStats()
+        : {
+            size: 0,
+            maxSize: draft.cacheSize ?? DEFAULT_SETTINGS.cacheSize,
+            ttlDays: draft.cacheTtlDays ?? DEFAULT_SETTINGS.cacheTtlDays,
+            dictCount: 0,
+            sentenceCount: 0,
+            paidCount: 0,
+            expiredCount: 0,
+            estimatedBytes: 0,
+            totalHits: 0,
+            totalSavedChars: 0,
+            paidHits: 0,
+            paidSavedChars: 0,
+          };
+
+      const capLabel = `${st.size} / ${st.maxSize}`;
+      const sizeLabel = formatBytes(st.estimatedBytes);
+      const ttlLabel =
+        Number(st.ttlDays) === 0
+          ? T("永久保留", "Forever")
+          : T(`${st.ttlDays} 天滑动续期`, `${st.ttlDays}d sliding`);
+
+      const summaryGrid = el(
+        "div",
+        { class: "mzt-cache-metrics" },
+        el(
+          "div",
+          { class: "mzt-cache-metric" },
+          el("div", { class: "mzt-cache-metric-val", text: capLabel }),
+          el("div", { class: "mzt-cache-metric-label", text: T(`已缓存条目 (${sizeLabel})`, `Cached (${sizeLabel})`) })
+        ),
+        el(
+          "div",
+          { class: "mzt-cache-metric" },
+          el("div", { class: "mzt-cache-metric-val", text: String(st.totalHits) }),
+          el("div", {
+            class: "mzt-cache-metric-label",
+            text:
+              st.paidHits > 0
+                ? T(`累计复用（含付费 ${st.paidHits} 次）`, `Hits (${st.paidHits} paid)`)
+                : T("累计缓存命中（零请求）", "Total cache hits"),
+          })
+        ),
+        el(
+          "div",
+          { class: "mzt-cache-metric" },
+          el("div", { class: "mzt-cache-metric-val", text: st.totalSavedChars.toLocaleString() }),
+          el("div", {
+            class: "mzt-cache-metric-label",
+            text:
+              st.paidSavedChars > 0
+                ? T(`节省字数（付费 ${st.paidSavedChars.toLocaleString()}）`, `Chars saved (${st.paidSavedChars.toLocaleString()} paid)`)
+                : T("累计节省 API 字符", "API chars saved"),
+          })
+        )
+      );
+
+      const detailLine = el("div", {
+        class: "mzt-set-console-hint",
+        text: T(
+          `分片长效缓存（16 桶持久化 · ${ttlLabel}）：词典 ${st.dictCount} 条 · 句译 ${st.sentenceCount} 条 · 付费/大模型优先保护 ${st.paidCount} 条${st.expiredCount > 0 ? ` · 待清理过期 ${st.expiredCount} 条` : ""}。`,
+          `Sharded long-term cache (${ttlLabel}): ${st.dictCount} dict · ${st.sentenceCount} sentence · ${st.paidCount} paid/LLM protected${st.expiredCount > 0 ? ` · ${st.expiredCount} expired` : ""}.`
+        ),
+      });
+
+      const cacheBtnBar = el(
+        "div",
+        { class: "mzt-row", style: { flexWrap: "wrap", gap: "6px" } },
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-ghost",
+            on: {
+              click: async () => {
+                if (typeof rt?.pruneExpiredCache !== "function") return;
+                const res = await rt.pruneExpiredCache();
+                renderCacheStats();
+                notifyPlugin(
+                  ctx,
+                  res.removed > 0
+                    ? T(`已清理 ${res.removed} 条过期缓存，剩余 ${res.remaining} 条`, `Pruned ${res.removed} expired entries (${res.remaining} kept)`)
+                    : T("当前无过期缓存条目", "No expired cache entries"),
+                  { kind: "info", timeout: 2800 }
+                );
+              },
+            },
+          },
+          svgIcon("refresh", 12),
+          el("span", { text: T("清理过期缓存", "Prune Expired") })
+        ),
+        typeof openCacheTransferDialog === "function"
+          ? el(
+              "button",
+              {
+                type: "button",
+                class: "mzt-btn mzt-ghost",
+                on: { click: () => openCacheTransferDialog({ onUpdated: () => renderCacheStats() }) },
+              },
+              svgIcon("fileText", 12),
+              el("span", { text: T("导入 / 导出缓存", "Import / Export Cache") })
+            )
+          : null,
+        el(
+          "button",
+          {
+            type: "button",
+            class: "mzt-btn mzt-ghost",
+            on: {
+              click: async () => {
+                await rt.clearCache();
+                renderCacheStats();
+                notifyPlugin(ctx, T("已清空翻译缓存（保留历史记录）", "Translation cache cleared (history kept)"), { kind: "success" });
+              },
+            },
+          },
+          svgIcon("trash", 12),
+          el("span", { text: T("仅清空缓存", "Clear Cache Only") })
+        )
+      );
+
+      cacheStatsCard.replaceChildren(
+        el(
+          "div",
+          { class: "mzt-set-engine-head" },
+          el("strong", { class: "mzt-set-engine-title", text: T("长效翻译缓存（省额度 · 零延迟复用）", "Long-Term Translation Cache") }),
+          el("span", { class: "mzt-badge mzt-badge-cache", text: ttlLabel })
+        ),
+        summaryGrid,
+        detailLine,
+        cacheBtnBar
+      );
+    };
+    refreshCacheStatsFn = renderCacheStats;
+    renderCacheStats();
+    panel.appendChild(cacheStatsCard);
+
+    panel.appendChild(
+      makeTextInput("cacheSize", T("长效缓存容量（条）", "Long-term cache capacity"), {
+        isNumber: true,
+        min: 0,
+        max: MAX_CACHE_SIZE,
+        help: T(
+          `默认 2000 条（上限 ${MAX_CACHE_SIZE} 条，设 0 关闭）。超出上限时优先保留高频与付费引擎结果。`,
+          `Default 2000 (max ${MAX_CACHE_SIZE}; 0 disables). Prioritizes frequent and paid-API results during eviction.`
+        ),
+      })
+    );
+    const ttlSelect = el("select", { class: "mzt-select mzt-set-input" });
+    for (const [val, zhLabel, enLabel] of CACHE_TTL_OPTIONS) {
+      ttlSelect.appendChild(el("option", { value: val, text: T(zhLabel, enLabel) }));
+    }
+    const curTtlStr = String(draft.cacheTtlDays ?? DEFAULT_SETTINGS.cacheTtlDays);
+    if (!CACHE_TTL_OPTIONS.some(([v]) => v === curTtlStr)) {
+      ttlSelect.appendChild(el("option", { value: curTtlStr, text: T(`${curTtlStr} 天`, `${curTtlStr} days`) }));
+    }
+    ttlSelect.value = curTtlStr;
+    ttlSelect.addEventListener("change", () => {
+      const n = Number(ttlSelect.value);
+      setDraft("cacheTtlDays", Number.isFinite(n) ? n : DEFAULT_SETTINGS.cacheTtlDays);
+    });
+    panel.appendChild(
+      makeRow({
+        label: T("缓存保留时长（滑动续期）", "Cache retention (sliding TTL)"),
+        help: T(
+          "每次命中缓存都会自动刷新有效期，常用词汇与术语长期有效；长期未用的孤立片段过期后自动淘汰。",
+          "Each cache hit refreshes its expiry so frequently used terms stay cached indefinitely."
+        ),
+        control: ttlSelect,
+      })
+    );
+    panel.appendChild(makeTextInput("historySize", T("历史记录保留条数", "History limit"), { isNumber: true, min: 0, max: 500 }));
+
     panel.appendChild(
       makeCsvListInput(
         "fallbackServices",
         T("自动容错备用服务链", "Fallback service chain"),
         "huoshanweb, googleapi, mymemory",
         T("逗号分隔的服务 ID，主服务失败或未配置密钥时按序自动降级。", "Comma-separated service IDs used when the primary engine fails.")
+      )
+    );
+    panel.appendChild(
+      makeCsvListInput(
+        "disabledServices",
+        T("停用的服务 ID（可选）", "Disabled service IDs (optional)"),
+        "mymemory, iciba",
+        T("逗号分隔，停用的服务将从快捷下拉隐藏且不会在备用链中触发。", "Comma-separated IDs hidden from selectors and skipped in fallback chains.")
       )
     );
     panel.appendChild(
@@ -917,9 +1294,13 @@ export function openInkTransSettingsDialog({
         T("仅在累计多次翻译并跨多日使用后偶尔轻提示一次（可随时关闭，绝不反复打扰）。", "At most a subtle one-off reminder after sustained multi-day usage.")
       )
     );
-    panel.appendChild(makeTextInput("cacheSize", T("翻译缓存容量（条）", "Cache size"), { isNumber: true, min: 0, max: 5000 }));
-    panel.appendChild(makeTextInput("historySize", T("历史记录保留条数", "History limit"), { isNumber: true, min: 0, max: 500 }));
     panel.appendChild(makeTextInput("resultRegex", T("译文正则清理（可选）", "Result cleanup regex (optional)"), { placeholder: "" }));
+    panel.appendChild(
+      makeTextInput("splitChar", T("原文/译文分隔标记", "Source/translation delimiter"), {
+        placeholder: "🔤",
+        help: T("用于清洗已包含旧译文的选区文本及自定义模板变量 {{splitChar}}。", "Strips nested old translations and feeds {{splitChar}}."),
+      })
+    );
 
     const maintRow = el(
       "div",
@@ -933,6 +1314,7 @@ export function openInkTransSettingsDialog({
             click: async () => {
               await rt.clearCache();
               await rt.clearHistory();
+              renderCacheStats();
               notifyPlugin(ctx, T("已清空翻译缓存与历史记录", "Cache and history cleared"), { kind: "success" });
             },
           },
@@ -959,19 +1341,7 @@ export function openInkTransSettingsDialog({
         },
         svgIcon("coffee", 13),
         el("span", { text: T("支持与赞助 ☕", "Support & Sponsor ☕") })
-      ),
-      typeof openNativeSettings === "function"
-        ? el(
-            "button",
-            {
-              type: "button",
-              class: "mzt-btn mzt-ghost",
-              on: { click: () => openNativeSettings() },
-            },
-            svgIcon("external", 12),
-            el("span", { text: T("Morz 系统插件设置", "Morz Native Settings") })
-          )
-        : null
+      )
     );
     panel.appendChild(maintRow);
     return panel;
@@ -982,7 +1352,7 @@ export function openInkTransSettingsDialog({
     { id: "services", label: T("服务与密钥", "Services & Keys"), build: buildServicesTab },
     { id: "trigger", label: T("划词与触发", "Selection & Triggers"), build: buildTriggerTab },
     { id: "ui", label: T("界面与快捷键", "UI & Shortcuts"), build: buildUiTab },
-    { id: "advanced", label: T("高级与帮助", "Advanced & Help"), build: buildAdvancedTab },
+    { id: "advanced", label: T("缓存与高级", "Cache & Advanced"), build: buildAdvancedTab },
   ];
 
   const tabBar = el("div", { class: "mzt-settings-tabs", role: "tablist" });
@@ -991,6 +1361,7 @@ export function openInkTransSettingsDialog({
 
   const switchTab = (tabId) => {
     const found = tabs.find((t) => t.id === tabId) || tabs[0];
+    refreshCacheStatsFn = null;
     for (const [id, btn] of tabBtnMap.entries()) {
       const active = id === found.id;
       btn.classList.toggle("is-active", active);
@@ -999,6 +1370,35 @@ export function openInkTransSettingsDialog({
     contentHost.replaceChildren(found.build());
     contentHost.scrollTop = 0;
   };
+
+  const unsubCache =
+    typeof rt?.on === "function"
+      ? rt.on("cache", () => {
+          refreshCacheStatsFn?.();
+        })
+      : null;
+  if (typeof unsubCache === "function") {
+    dlg.onCleanup(unsubCache);
+  }
+
+  // 同步外部子弹窗（密钥批量管理、自定义 GPT 重命名）或弹窗 Ctrl+滚轮对非脏字段的实时更新
+  const unsubExternalSettings =
+    typeof rt?.on === "function"
+      ? rt.on("settings", () => {
+          if (saving) return;
+          const latest = cloneValues(normalizeSettings(rt.settings, ctx));
+          for (const key of Object.keys(latest)) {
+            if (valuesEqual(draft[key], initialSnapshotRef.value[key])) {
+              draft[key] = Array.isArray(latest[key]) ? [...latest[key]] : latest[key];
+            }
+            initialSnapshotRef.value[key] = Array.isArray(latest[key]) ? [...latest[key]] : latest[key];
+          }
+          syncDirtyUi();
+        })
+      : null;
+  if (typeof unsubExternalSettings === "function") {
+    dlg.onCleanup(unsubExternalSettings);
+  }
 
   for (const t of tabs) {
     const btn = el("button", {
@@ -1054,6 +1454,7 @@ export function openInkTransSettingsDialog({
   dlg.foot.classList.add("mzt-settings-foot");
   dlg.foot.append(dirtyBadgeEl, footRight);
 
+  dlg.switchTab = switchTab;
   syncDirtyUi();
   return dlg;
 }

@@ -1034,7 +1034,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: 0.92em;
   color: var(--mzt-muted);
   background: var(--mzt-badge-bg);
   padding: 2px 7px;
@@ -1079,7 +1079,7 @@
   flex-shrink: 0;
   padding: 0 5px;
   border-radius: 4px;
-  font-size: 11px;
+  font-size: 0.85em;
   font-weight: 600;
   font-style: italic;
   color: var(--mzt-accent);
@@ -1093,7 +1093,7 @@
 }
 
 .mzt-dict-section-title {
-  font-size: 11px;
+  font-size: 0.85em;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1105,7 +1105,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 12px;
+  font-size: 0.92em;
   color: var(--mzt-muted);
   padding-top: 4px;
   border-top: 1px dashed var(--mzt-border);
@@ -1129,7 +1129,7 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 0.88em;
   background: var(--mzt-badge-bg);
   color: var(--mzt-text);
   border: 1px solid transparent;
@@ -1149,7 +1149,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 12px;
+  font-size: 0.92em;
 }
 
 .mzt-phrase {
@@ -1181,7 +1181,7 @@
   gap: 2px;
   padding: 3px 0 3px 9px;
   border-left: 2px solid var(--mzt-border);
-  font-size: 12px;
+  font-size: 0.92em;
   line-height: 1.45;
 }
 
@@ -1215,7 +1215,7 @@
 
 .mzt-pair-src {
   color: var(--mzt-muted);
-  font-size: 12px;
+  font-size: 0.92em;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -3172,6 +3172,105 @@
   padding-top: 2px;
 }
 
+/* 9.8 弹窗 Ctrl+滚轮瞬时字号胶囊指示器 */
+.mzt-font-hud {
+  position: absolute;
+  right: 12px;
+  bottom: 40px;
+  z-index: 6;
+  pointer-events: none;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--mzt-strong) 88%, var(--mzt-bg));
+  color: var(--mzt-bg);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.mzt-font-hud.is-visible {
+  opacity: 0.94;
+  transform: translateY(0);
+}
+
+.mzt-font-hud[hidden] {
+  display: none !important;
+}
+
+/* 9.9 设置中心：长效缓存状态总览卡片 & 高级引擎参数折叠块 */
+.mzt-cache-stats-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: var(--mzt-radius);
+  border: 1px solid color-mix(in srgb, var(--mzt-accent) 30%, var(--mzt-border));
+  background: color-mix(in srgb, var(--mzt-panel) 90%, var(--mzt-bg));
+}
+
+.mzt-cache-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mzt-cache-metric {
+  padding: 7px 9px;
+  border-radius: var(--mzt-radius-sm);
+  border: 1px solid color-mix(in srgb, var(--mzt-border) 72%, transparent);
+  background: var(--mzt-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mzt-cache-metric-val {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--mzt-strong);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mzt-cache-metric-label {
+  font-size: 11px;
+  color: var(--mzt-muted);
+  line-height: 1.35;
+}
+
+.mzt-set-details {
+  margin-top: 2px;
+  padding: 6px 8px;
+  border-radius: var(--mzt-radius-sm);
+  border: 1px dashed color-mix(in srgb, var(--mzt-border) 78%, transparent);
+  background: color-mix(in srgb, var(--mzt-bg) 65%, transparent);
+}
+
+.mzt-set-details > summary {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mzt-muted);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.mzt-set-details > summary:hover {
+  color: var(--mzt-strong);
+}
+
+.mzt-set-details[open] > summary {
+  margin-bottom: 6px;
+  color: var(--mzt-accent);
+}
+
 @media (max-width: 560px) {
   .mzt-set-row {
     grid-template-columns: minmax(0, 1fr);
@@ -3179,5 +3278,8 @@
   }
   .mzt-set-control {
     justify-content: flex-start;
+  }
+  .mzt-cache-metrics {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

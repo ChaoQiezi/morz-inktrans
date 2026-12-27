@@ -2878,6 +2878,8 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
           T("加入笔记（5 种模式）：追加译文、引用块、折叠标注、替换原文或自定义模板。", "Add to Note (5 modes): Append, Blockquote, Callout, Replace, or Custom Template."),
           T("跨段拼接：按住 Ctrl/⌘ 连续划词可自动拼接多段内容一起翻译。", "Concatenate: Hold Ctrl/⌘ while selecting multiple passages to translate together."),
           T("多引擎同屏对比 & 整篇文档翻译：支持同时对比多家引擎译文，或一键生成双语对照 / 纯译文新文件（不覆盖原稿）。", "Multi-engine Comparison & Full-document Translation: Compare engines side by side or generate bilingual copies safely."),
+          T("长效分片缓存：默认保留 2000 条（上限 20000 条）与 90 天滑动续期，支持付费/大模型优先保护、逐句局部复用及 JSON 导入导出。", "Long-Term Sharded Cache: Keeps up to 2000–20000 entries with 90-day sliding TTL, paid-API retention priority, batch partial hits, and JSON import/export."),
+          T("弹窗字号瞬时缩放：在翻译弹窗内按住 Ctrl + 滚轮即可实时上下调整字号（10–28px）并自动保存。", "Live Popup Zoom: Hold Ctrl + Mouse Wheel inside the translation popup to resize text (10–28px) with automatic persistence."),
         ])
       );
       return wrap;
@@ -2889,6 +2891,7 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
         makeCard(T("快捷入口与快捷键", "Quick Access & Shortcuts"), [
           T("命令面板：按 Ctrl/⌘+P 搜索「墨译」即可调用全部命令（翻译选区、打开侧栏、多引擎对比、整篇翻译、设置、帮助）。", "Command Palette: Search 'InkTrans' for all actions (translate, side panel, comparison, settings, help)."),
           T("状态栏：左键单击底部「墨译」切换翻译侧栏，右键单击弹出快捷动作菜单。", "Status Bar: Left-click toggles side panel; right-click opens quick actions."),
+          T("弹窗缩放：鼠标悬停在翻译弹窗内按住 Ctrl + 滚轮上下缩放译文字号（10–28px）。", "Popup Font Zoom: Hold Ctrl + Mouse Wheel over the popup to scale font size (10–28px)."),
           T("自定义快捷键：在「设置中心 → 界面与快捷键」中可自由绑定划词翻译、侧栏与对比窗口快捷键。", "Custom Hotkeys: Configure shortcuts in Settings → UI & Shortcuts."),
         ])
       );
@@ -3225,8 +3228,148 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     };
   };
 
-  // ════════════════════════ 12. 墨译专属分标签设置中心 ════════════════════════
-  const openSettingsDialog = ({ initialTab = "services" } = {}) => {
+  // ════════════════════════ 12. 长效缓存导入 / 导出浮卡 ════════════════════════
+  const openCacheTransferDialog = ({ onUpdated } = {}) => {
+    const zh = isZh();
+    const T = (c, e) => (zh ? c : e);
+    const dlg = createFloatingCard({
+      kind: "cache-transfer",
+      title: T("墨译 · 长效缓存导入 / 导出", "InkTrans · Cache Import / Export"),
+      iconName: "fileText",
+      width: 540,
+      cardClass: "mzt-cache-transfer-card",
+    });
+    if (!dlg) return null;
+
+    const initialJson = typeof rt?.exportCacheJson === "function" ? rt.exportCacheJson() : '{"entries":[]}';
+    const desc = el("div", {
+      class: "mzt-muted",
+      style: { fontSize: "12px", lineHeight: "1.5" },
+      text: T(
+        "下方为当前全部有效长效缓存的便携 JSON。可复制备份、下载为文件，或粘贴其他设备的缓存 JSON 点击「导入并合并」（不会覆盖现有更新的译文）。",
+        "Portable JSON of all active long-term cache entries. Copy or download as backup, or paste JSON from another device and click Import & Merge."
+      ),
+    });
+
+    const jsonArea = el("textarea", {
+      class: "mzt-textarea",
+      rows: 11,
+      style: { width: "100%", fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace", fontSize: "11.5px" },
+      spellcheck: "false",
+    });
+    jsonArea.value = initialJson;
+
+    const statusLine = el("div", { class: "mzt-muted", style: { fontSize: "11.5px" } });
+
+    dlg.body.append(desc, jsonArea, statusLine);
+
+    const copyBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: async () => {
+            await copyText(ctx, jsonArea.value, i18n);
+          },
+        },
+      },
+      svgIcon("copy", 12),
+      el("span", { text: T("复制 JSON", "Copy JSON") })
+    );
+
+    const downloadBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-ghost",
+        on: {
+          click: () => {
+            try {
+              const blob = new Blob([jsonArea.value], { type: "application/json;charset=utf-8" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `inktrans-cache-${new Date().toISOString().slice(0, 10)}.json`;
+              a.click();
+              setTimeout(() => {
+                try {
+                  URL.revokeObjectURL(url);
+                } catch {
+                  // ignore
+                }
+              }, 1000);
+              notify(ctx, T("已导出缓存 JSON 文件", "Cache JSON exported"), "success");
+            } catch (err) {
+              notify(ctx, err?.message || String(err), "error");
+            }
+          },
+        },
+      },
+      svgIcon("fileText", 12),
+      el("span", { text: T("下载文件", "Download") })
+    );
+
+    const importBtn = el(
+      "button",
+      {
+        type: "button",
+        class: "mzt-btn mzt-primary",
+        on: {
+          click: async () => {
+            if (typeof rt?.importCacheJson !== "function") return;
+            importBtn.disabled = true;
+            try {
+              const res = await rt.importCacheJson(jsonArea.value);
+              const msg = T(
+                `导入完成：合并 ${res.imported} 条，跳过 ${res.skipped} 条，当前共 ${res.total} 条缓存`,
+                `Imported ${res.imported}, skipped ${res.skipped}, total ${res.total} cached`
+              );
+              statusLine.textContent = msg;
+              notify(ctx, msg, "success");
+              onUpdated?.(res);
+              jsonArea.value = rt.exportCacheJson();
+            } catch (err) {
+              const errMsg = `${T("导入失败：", "Import failed: ")}${err?.message || String(err)}`;
+              statusLine.textContent = errMsg;
+              notify(ctx, errMsg, "error");
+            } finally {
+              importBtn.disabled = false;
+            }
+          },
+        },
+      },
+      svgIcon("check", 12),
+      el("span", { text: T("导入并合并", "Import & Merge") })
+    );
+
+    const closeBtn = el("button", {
+      type: "button",
+      class: "mzt-btn",
+      text: T("关闭", "Close"),
+      on: { click: () => dlg.close(true) },
+    });
+
+    dlg.foot.classList.add("mzt-settings-foot");
+    dlg.foot.append(
+      el("div", { class: "mzt-row", style: { gap: "6px" } }, copyBtn, downloadBtn),
+      el("div", { class: "mzt-row", style: { gap: "6px" } }, closeBtn, importBtn)
+    );
+    return dlg;
+  };
+
+  // ════════════════════════ 13. 墨译统一分标签设置中心 ════════════════════════
+  const openSettingsDialog = (opts = {}) => {
+    const requestedTab = opts && typeof opts.initialTab === "string" ? opts.initialTab : "";
+    // 若设置中心已打开，优先置顶（仅在显式指定 initialTab 时切换标签），避免误丢未保存改动
+    const existing = openCardsByKind.get("settings-center");
+    if (existing) {
+      existing.bringToFront?.();
+      if (requestedTab && typeof existing.switchTab === "function") {
+        existing.switchTab(requestedTab);
+      }
+      return existing;
+    }
     return openInkTransSettingsDialog({
       ctx,
       rt,
@@ -3236,10 +3379,10 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
       openConfirmDialog,
       openKeyManager,
       openCustomGptRenamer,
+      openCacheTransferDialog,
       openHelpDialog,
       openSupportDialog,
-      openNativeSettings: actions.openNativeSettings,
-      initialTab,
+      initialTab: requestedTab || "services",
     });
   };
 
@@ -3283,6 +3426,7 @@ export function createDialogsController({ ctx, rt, services, i18n, actions = {} 
     openSupport: openSupportDialog,
     openHelpDialog,
     openHelp: openHelpDialog,
+    openCacheTransferDialog,
     openSettingsDialog,
     openConfirmDialog,
     openSponsorNudge,

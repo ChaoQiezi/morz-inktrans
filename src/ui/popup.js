@@ -11,6 +11,7 @@ import {
   normalizeLangCode,
   getLangName,
 } from "../core/languages.js";
+import { MIN_FONT_SIZE, MAX_FONT_SIZE } from "../core/settings.js";
 import {
   el,
   svgIcon,
@@ -406,6 +407,10 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
   let layoutRafId = null;
   let overflowRafId = null;
   let bodyResizeObserver = null;
+  let activeFontSize = null;
+  let pendingFontSizeToSave = null;
+  let fontZoomSaveTimer = null;
+  let fontHudTimer = null;
 
   try {
     readingMode = Boolean(ctx?.ui?.viewMode?.()?.reading);
@@ -920,7 +925,15 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     aria: { hidden: "true" },
   });
 
-  popupEl.append(headEl, drawerEl, rawWrapEl, bodyWrapEl, footEl, moreMenuEl, resizeHandleEl);
+  // Ctrl + 滚轮缩放字号时的轻量化瞬时字号胶囊指示器
+  const fontHudEl = el("div", {
+    class: "mzt-font-hud",
+    role: "status",
+    aria: { live: "polite" },
+    hidden: true,
+  });
+
+  popupEl.append(headEl, drawerEl, rawWrapEl, bodyWrapEl, footEl, moreMenuEl, resizeHandleEl, fontHudEl);
   layerEl.appendChild(popupEl);
   if (document.body) {
     document.body.appendChild(layerEl);
@@ -1528,6 +1541,23 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     }
 
     cacheBadgeEl.style.display = task?.fromCache ? "" : "none";
+    if (task?.fromCache) {
+      const hits = Number(task.cacheHitCount) || 0;
+      cacheBadgeEl.title =
+        hits > 1
+          ? L(
+              i18n,
+              "badge.cacheHitsTip",
+              `命中长效缓存（已复用 ${hits} 次 · 零 API 消耗）`,
+              `Long-term cache hit (reused ${hits}x · 0 API cost)`
+            )
+          : L(
+              i18n,
+              "badge.cacheTip",
+              "命中长效缓存（零 API 消耗 · 瞬时响应）",
+              "Long-term cache hit (0 API cost · instant)"
+            );
+    }
   }
 
   function updateSelectors(task) {
@@ -1597,6 +1627,92 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     }
   }
 
+  function getEffectiveFontSize() {
+    if (Number.isFinite(activeFontSize)) {
+      return clamp(Math.round(activeFontSize), MIN_FONT_SIZE, MAX_FONT_SIZE);
+    }
+    const n = Number(getSettings().fontSize);
+    return Number.isFinite(n) ? clamp(Math.round(n), MIN_FONT_SIZE, MAX_FONT_SIZE) : 13;
+  }
+
+  function applyFontSizeInPlace(size) {
+    const px = `${size}px`;
+    const targets = resultSlotEl.querySelectorAll(".mzt-result, .mzt-dict, .mzt-pairs, .mzt-pair-dst");
+    for (const node of targets) {
+      node.style.fontSize = px;
+    }
+    rawEditorEl.style.fontSize = px;
+    if (lastStreamState) {
+      lastStreamState.fontSize = size;
+    }
+  }
+
+  function showFontHud(size, atBoundary = false) {
+    const suffix =
+      atBoundary && size <= MIN_FONT_SIZE
+        ? L(i18n, "popup.fontMin", " · 最小", " · Min")
+        : atBoundary && size >= MAX_FONT_SIZE
+          ? L(i18n, "popup.fontMax", " · 最大", " · Max")
+          : "";
+    fontHudEl.textContent = `${size}px${suffix}`;
+    fontHudEl.hidden = false;
+    fontHudEl.classList.add("is-visible");
+    if (fontHudTimer !== null) clearTimeout(fontHudTimer);
+    fontHudTimer = setTimeout(() => {
+      fontHudTimer = null;
+      if (disposed) return;
+      fontHudEl.classList.remove("is-visible");
+      fontHudEl.hidden = true;
+    }, 950);
+  }
+
+  function flushPendingFontSizeSave() {
+    if (fontZoomSaveTimer !== null) {
+      clearTimeout(fontZoomSaveTimer);
+      fontZoomSaveTimer = null;
+    }
+    if (pendingFontSizeToSave === null) return;
+    const targetSize = pendingFontSizeToSave;
+    pendingFontSizeToSave = null;
+    if (typeof rt?.saveSettings === "function" && Number(getSettings().fontSize) !== targetSize) {
+      Promise.resolve(rt.saveSettings({ fontSize: targetSize })).catch(() => {});
+    }
+  }
+
+  function onPopupWheel(e) {
+    if (!visible || disposed) return;
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const dy = Number(e.deltaY);
+    if (!Number.isFinite(dy) || dy === 0) return;
+
+    // 拦截浏览器整页缩放与底层编辑器滚动，仅缩放翻译弹窗字号
+    e.preventDefault();
+    e.stopPropagation();
+    lastInsideInteractionTs = Date.now();
+
+    const cur = getEffectiveFontSize();
+    const step = dy < 0 ? 1 : -1;
+    const next = clamp(cur + step, MIN_FONT_SIZE, MAX_FONT_SIZE);
+    const atBoundary = next === cur;
+
+    activeFontSize = next;
+    applyFontSizeInPlace(next);
+    showFontHud(next, atBoundary);
+    scheduleLayoutAdjust();
+    updateOverflowState();
+
+    if (next !== Number(getSettings().fontSize)) {
+      pendingFontSizeToSave = next;
+      if (fontZoomSaveTimer !== null) clearTimeout(fontZoomSaveTimer);
+      fontZoomSaveTimer = setTimeout(() => {
+        fontZoomSaveTimer = null;
+        flushPendingFontSizeSave();
+      }, 260);
+    }
+  }
+
+  popupEl.addEventListener("wheel", onPopupWheel, { passive: false });
+
   function updateManualAndResult(task) {
     const cfg = getSettings();
     const isWaiting = task?.status === "waiting";
@@ -1613,7 +1729,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     resultSlotEl.style.display = "";
 
     const rtl = Boolean(task?.to && isRtlLang(task.to));
-    const fontSize = cfg.fontSize || 13;
+    const fontSize = getEffectiveFontSize();
     const lineHeight = cfg.lineHeight || "1.6";
     const isStreaming =
       Boolean(task) &&
@@ -1626,11 +1742,13 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       lastStreamState &&
       lastStreamState.taskId === task.id &&
       lastStreamState.rtl === rtl &&
-      lastStreamState.fontSize === fontSize &&
       lastStreamState.lineHeight === lineHeight
     ) {
       const cursorEl = resultSlotEl.querySelector(".mzt-streaming-cursor");
       if (cursorEl) {
+        if (lastStreamState.fontSize !== fontSize) {
+          applyFontSizeInPlace(fontSize);
+        }
         const nextText = String(task.result ?? "");
         if (cursorEl.textContent !== nextText) {
           cursorEl.textContent = nextText;
@@ -1642,6 +1760,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       }
     }
 
+    // fontSize 通过 applyFontSizeInPlace 原地更新，避免调节字号时销毁 DOM、丢失滚动位或折叠已展开的词典胶囊
     const resultSig = [
       task?.id || "",
       task?.status || "",
@@ -1653,14 +1772,16 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       task?.result || "",
       buildDictFingerprint(task?.dict),
       buildPairsFingerprint(task?.pairs),
-      fontSize,
       lineHeight,
       cfg.showPlayBtn ? "1" : "0",
       cfg.dictProgressiveDisclosure !== false ? "1" : "0",
       detectIsZh(i18n) ? "zh" : "en",
     ].join("\u001f");
 
-    if (resultSig === lastResultSig) return;
+    if (resultSig === lastResultSig) {
+      applyFontSizeInPlace(fontSize);
+      return;
+    }
     lastResultSig = resultSig;
 
     const rendered = renderTaskResultContent(task, {
@@ -2248,6 +2369,12 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       ? rt.on("settings", () => {
           if (disposed) return;
           lastSvcSig = "";
+          if (pendingFontSizeToSave === null) {
+            const cfgFs = Number(getSettings().fontSize);
+            activeFontSize = Number.isFinite(cfgFs)
+              ? clamp(Math.round(cfgFs), MIN_FONT_SIZE, MAX_FONT_SIZE)
+              : null;
+          }
           if (visible) {
             update(currentTask);
             if (getSettings().keepPopupSize && userResizedSize && !sessionResized) {
@@ -2350,6 +2477,13 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
     stopActiveDrag();
     stopActiveResize();
     closeMoreMenu();
+    flushPendingFontSizeSave();
+    if (fontHudTimer !== null) {
+      clearTimeout(fontHudTimer);
+      fontHudTimer = null;
+    }
+    fontHudEl.classList.remove("is-visible");
+    fontHudEl.hidden = true;
     if (drawerExpanded) {
       drawerExpanded = false;
       drawerEl.hidden = true;
@@ -2557,6 +2691,15 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = null;
     }
+    if (fontZoomSaveTimer !== null) {
+      clearTimeout(fontZoomSaveTimer);
+      fontZoomSaveTimer = null;
+    }
+    pendingFontSizeToSave = null;
+    if (fontHudTimer !== null) {
+      clearTimeout(fontHudTimer);
+      fontHudTimer = null;
+    }
     if (layoutRafId !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(layoutRafId);
       layoutRafId = null;
@@ -2574,6 +2717,7 @@ export function createPopupController({ ctx, rt, services, i18n, actions = {} } 
       bodyResizeObserver = null;
     }
 
+    popupEl.removeEventListener("wheel", onPopupWheel, false);
     bodyEl.removeEventListener("scroll", onBodyScroll);
     headEl.removeEventListener("mousedown", onHeadMouseDown);
     resizeHandleEl.removeEventListener("mousedown", onResizeMouseDown);

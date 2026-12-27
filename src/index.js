@@ -9,6 +9,7 @@ import * as text from "./core/text.js";
 import * as serviceLinksMod from "./core/service-links.js";
 import * as i18nMod from "./core/i18n.js";
 import * as httpMod from "./core/http.js";
+import * as cacheMod from "./core/cache.js";
 import * as settingsMod from "./core/settings.js";
 import * as runtimeMod from "./core/runtime.js";
 import * as services from "./services/index.js";
@@ -282,21 +283,12 @@ export async function activate(ctx) {
       }
     };
 
-    const getCustomGptNamesSig = (cfg) =>
-      `${cfg?.customgpt1Name || ""}\u0000${cfg?.customgpt2Name || ""}\u0000${cfg?.customgpt3Name || ""}`;
-
-    // 3. 先注册设置 Schema（让宿主登记全部 secret:true 密钥字段，保证后续 get() 能从钥匙串读回已存密钥！）
+    // 3. 先注册极简入口 + 全部 secret:true 密钥字段，保证后续 get() 能从系统钥匙串读回已存密钥
     definePluginSchema();
 
     // 4. 由 rt.readSettings() 统一完成首次默认值水合并读取全部配置与持久化缓存/历史
     await rt.readSettings();
     if (session.disposed) return;
-
-    // 若用户已配置自定义 GPT 名称，刷新一次 Schema 下拉显示名
-    let lastCustomGptNamesSig = getCustomGptNamesSig(rt.settings);
-    if (rt.settings.customgpt1Name || rt.settings.customgpt2Name || rt.settings.customgpt3Name) {
-      definePluginSchema();
-    }
 
     // 5. 注册唯一单源 ctx.settings.onChange（绝不在子模块重复注册，彻底消除状态栏慢一拍）
     if (typeof ctx?.settings?.onChange === "function") {
@@ -306,11 +298,6 @@ export async function activate(ctx) {
           void (async () => {
             await rt.readSettings();
             if (session.disposed) return;
-            const nextCustomNamesSig = getCustomGptNamesSig(rt.settings);
-            if (nextCustomNamesSig !== lastCustomGptNamesSig) {
-              lastCustomGptNamesSig = nextCustomNamesSig;
-              definePluginSchema();
-            }
             session.editor?.refreshStatusBar?.();
             session.ui?.panel?.refresh?.();
             session.ui?.standalone?.refresh?.();
@@ -482,6 +469,7 @@ export const __internals = {
   serviceLinks: serviceLinksMod,
   i18n: i18nMod,
   http: httpMod,
+  cache: cacheMod,
   settings: settingsMod,
   runtime: runtimeMod,
   services,
